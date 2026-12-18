@@ -16,6 +16,7 @@ import {
   autoLayoutPrg,
   batchDeleteNodesInPrg,
   batchUpdateNodesInPrg,
+  bladeCutInPrg,
   createNewPrg,
   deleteEdgesInPrg,
   deleteNodeInPrg,
@@ -662,6 +663,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
         _meta: { ui: { visibility: ['app'] } },
       },
+      {
+        name: 'app_blade_cut',
+        description: 'App-only: atomically cut any combination of nodes and edges crossed by right-drag blade.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_ids: { type: 'array', items: { type: 'string' } },
+            edge_ids: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['prg_path'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
     ],
   };
 });
@@ -995,6 +1010,29 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: buildGraphStructuredPayload(
           doc,
           { toast: reset ? '🔄 新手练习场已重置为初始状态' : '🎮 已切换到新手练习场（放心随便测！）' },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_blade_cut') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeIds = Array.isArray(args.node_ids)
+        ? args.node_ids.filter((x): x is string => typeof x === 'string')
+        : [];
+      const edgeIds = Array.isArray(args.edge_ids)
+        ? args.edge_ids.filter((x): x is string => typeof x === 'string')
+        : [];
+      const { doc, deletedNodes, deletedEdges } = bladeCutInPrg(prgPath, nodeIds, edgeIds);
+      const parts: string[] = [];
+      if (deletedNodes > 0) parts.push(`${deletedNodes} 个节点`);
+      if (deletedEdges > 0) parts.push(`${deletedEdges} 条连线`);
+      return {
+        content: [{ type: 'text', text: `Blade cut ${deletedNodes} nodes, ${deletedEdges} edges` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: parts.length > 0 ? `⚔️ 已斩断 ${parts.join('、')}` : undefined },
           true,
         ),
       };

@@ -1510,6 +1510,61 @@ export function deleteEdgesInPrg(
   return { doc: loadGraphDocument(resolved), deletedCount: toRemove.size };
 }
 
+export function bladeCutInPrg(
+  filePath: string,
+  nodeIds: string[],
+  edgeIds: string[],
+): { doc: GraphDocument; deletedNodes: number; deletedEdges: number } {
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const nodeIdSet = new Set(nodeIds);
+  const edgeIdSet = new Set(edgeIds);
+  const toRemove = new Set<number>();
+
+  let totalTextNodes = 0;
+  let removedTextNodes = 0;
+  let removedExplicitEdges = 0;
+
+  for (let i = 0; i < stage.length; i++) {
+    const item = stage[i];
+    if (!item || typeof item !== 'object') continue;
+    if (item._ === 'TextNode') {
+      totalTextNodes++;
+      const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `stage-${i}`;
+      if (nodeIdSet.has(uid)) {
+        toRemove.add(i);
+        removedTextNodes++;
+      }
+    } else if (item._ === 'LineEdge' || item._ === 'CubicCatmullRomSplineEdge') {
+      const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `edge-${i}`;
+      if (edgeIdSet.has(uid)) {
+        toRemove.add(i);
+        removedExplicitEdges++;
+      }
+    }
+  }
+
+  if (removedTextNodes > 0 && totalTextNodes - removedTextNodes <= 0) {
+    throw new Error('PROTECTED_LAST_NODE: 不能把最后一个节点也切掉，图谱至少保留 1 个节点！');
+  }
+
+  if (toRemove.size === 0) {
+    return { doc: loadGraphDocument(resolved), deletedNodes: 0, deletedEdges: 0 };
+  }
+
+  const newStage = remapStageAfterRemoval(stage, toRemove);
+  writePrgArchive(resolved, newStage, archive, true);
+  return {
+    doc: loadGraphDocument(resolved),
+    deletedNodes: removedTextNodes,
+    deletedEdges: removedExplicitEdges,
+  };
+}
+
 export function summarizeGraphForModel(doc: GraphDocument, maxNodes = 80): string {
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   const roots = doc.nodes.filter((n) => !n.parentId);

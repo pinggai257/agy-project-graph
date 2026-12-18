@@ -245,10 +245,11 @@ let rightConnectState: {
   hoverTargetId: string | null;
 } | null = null;
 
-// Right-Button on Empty Canvas: Blade Cut edges!
+// Right-Button on Empty Canvas: Blade Cut BOTH nodes and edges (authentic Project Graph!)
 let bladeState: {
   lastX: number;
   lastY: number;
+  hitNodeIds: Set<string>;
   hitEdgeIds: Set<string>;
   hitPoints: { x: number; y: number }[];
 } | null = null;
@@ -760,6 +761,28 @@ function segmentsIntersect(
     return { x: ax + t * rX, y: ay + t * rY };
   }
   return null;
+}
+
+function segmentHitsRect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+): { x: number; y: number } | null {
+  const x2 = rx + rw;
+  const y2 = ry + rh;
+  if (ax >= rx && ax <= x2 && ay >= ry && ay <= y2) return { x: ax, y: ay };
+  if (bx >= rx && bx <= x2 && by >= ry && by <= y2) return { x: bx, y: by };
+  return (
+    segmentsIntersect(ax, ay, bx, by, rx, ry, x2, ry) ||
+    segmentsIntersect(ax, ay, bx, by, x2, ry, x2, y2) ||
+    segmentsIntersect(ax, ay, bx, by, x2, y2, rx, y2) ||
+    segmentsIntersect(ax, ay, bx, by, rx, y2, rx, ry)
+  );
 }
 
 function stageToWorldCoords(sx: number, sy: number): { x: number; y: number } {
@@ -1825,23 +1848,37 @@ async function handleConnectNodes(
   }
 }
 
-async function handleDeleteEdges(
+async function handleBladeCut(
+  nodeIds: string[],
   edgeIds: string[],
   cutPoints: { x: number; y: number }[],
 ): Promise<void> {
-  if (!currentGraph || edgeIds.length === 0 || isBusy) return;
+  if (!currentGraph || (nodeIds.length === 0 && edgeIds.length === 0) || isBusy) return;
+  if (nodeIds.length >= currentGraph.nodeCount) {
+    for (const id of nodeIds) triggerNodeShake(id);
+    showToast('不能把最后一个节点也切掉，图谱至少保留 1 个节点！', 2600);
+    renderGraph();
+    return;
+  }
   isBusy = true;
   try {
-    const { data, errorText } = await callTool('app_delete_edges', {
+    const { data, errorText } = await callTool('app_blade_cut', {
       prg_path: currentGraph.filePath,
+      node_ids: nodeIds,
       edge_ids: edgeIds,
     });
     if (errorText) {
-      showToast(errorText, 2800);
+      for (const id of nodeIds) triggerNodeShake(id);
+      showToast(errorText.replace(/^Error in app_blade_cut:\s*/i, ''), 2800);
+      renderGraph();
     } else if (data) {
-      for (const pt of cutPoints.slice(0, 8)) {
-        spawnBurst(pt.x, pt.y, '#f43f5e', 12);
-        spawnRipple(pt.x, pt.y, '#f43f5e', 42);
+      for (const id of nodeIds) {
+        selectedNodeIds.delete(id);
+        if (selectedNodeId === id) selectedNodeId = null;
+      }
+      for (const pt of cutPoints.slice(0, 10)) {
+        spawnBurst(pt.x, pt.y, '#f43f5e', 14);
+        spawnRipple(pt.x, pt.y, '#f43f5e', 46);
       }
       applyPayload(data, false);
     }
@@ -2394,9 +2431,15 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
     return;
   }
 
-  // 2. Right button (2) on empty canvas -> Blade Cut!
+  // 2. Right button (2) on empty canvas -> Blade Cut (cuts both nodes & edges!)
   if (ev.button === 2) {
-    bladeState = { lastX: pt.x, lastY: pt.y, hitEdgeIds: new Set(), hitPoints: [] };
+    bladeState = {
+      lastX: pt.x,
+      lastY: pt.y,
+      hitNodeIds: new Set(),
+      hitEdgeIds: new Set(),
+      hitPoints: [],
+    };
     elStageWrap.classList.add('blade-cutting');
     elStageWrap.setPointerCapture(ev.pointerId);
     if (fxMode === 'rich') {
@@ -2423,13 +2466,14 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
 });
 
 elStageWrap.addEventListener('pointermove', (ev) => {
-  // Blade Cut sweep
+  // Blade Cut sweep (hits BOTH edges AND nodes!)
   if (bladeState) {
     const pt = stageLocalCoords(ev.clientX, ev.clientY);
     const wA = stageToWorldCoords(bladeState.lastX, bladeState.lastY);
     const wB = stageToWorldCoords(pt.x, pt.y);
 
     let hitThisStep = false;
+    // Check edges
     for (const geom of renderedEdgeGeoms) {
       if (bladeState.hitEdgeIds.has(geom.edgeId)) continue;
       for (let i = 1; i < geom.pts.length; i++) {
@@ -2455,6 +2499,24 @@ elStageWrap.addEventListener('pointermove', (ev) => {
       }
     }
 
+    // Check visible nodes
+    if (currentGraph) {
+      const hiddenIds = computeHiddenByCollapse();
+      for (const n of currentGraph.nodes) {
+        if (hiddenIds.has(n.id) || bladeState.hitNodeIds.has(n.id)) continue;
+        const hit = segmentHitsRect(wA.x, wA.y, wB.x, wB.y, n.x, n.y, n.width, n.height);
+        if (hit) {
+          bladeState.hitNodeIds.add(n.id);
+          const nodeEl = elNodesLayer.querySelector(`[data-node-g="${CSS.escape(n.id)}"]`);
+          nodeEl?.classList.add('cutting');
+          const sHit = worldToStageCoords(n.x + n.width / 2, n.y + n.height / 2);
+          bladeState.hitPoints.push(sHit);
+          spawnBurst(sHit.x, sHit.y, '#f43f5e', 10);
+          hitThisStep = true;
+        }
+      }
+    }
+
     bladeState.lastX = pt.x;
     bladeState.lastY = pt.y;
     if (fxMode === 'rich') {
@@ -2462,7 +2524,7 @@ elStageWrap.addEventListener('pointermove', (ev) => {
         x: pt.x,
         y: pt.y,
         alpha: 0.95,
-        cutting: hitThisStep || bladeState.hitEdgeIds.size > 0,
+        cutting: hitThisStep || bladeState.hitEdgeIds.size > 0 || bladeState.hitNodeIds.size > 0,
       });
       if (fxTrail.length > 36) fxTrail.shift();
       scheduleFxLoop();
@@ -2534,8 +2596,8 @@ elStageWrap.addEventListener('pointerup', (ev) => {
     const state = bladeState;
     bladeState = null;
     elStageWrap.classList.remove('blade-cutting');
-    if (state.hitEdgeIds.size > 0) {
-      void handleDeleteEdges([...state.hitEdgeIds], state.hitPoints);
+    if (state.hitNodeIds.size > 0 || state.hitEdgeIds.size > 0) {
+      void handleBladeCut([...state.hitNodeIds], [...state.hitEdgeIds], state.hitPoints);
     }
     return;
   }

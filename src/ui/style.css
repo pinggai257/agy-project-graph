@@ -521,6 +521,13 @@ body {
   filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.8));
 }
 
+.pg-node-g.cutting .pg-node-rect {
+  stroke: #f43f5e !important;
+  stroke-width: 4.5 !important;
+  filter: drop-shadow(0 0 16px rgba(244, 63, 94, 0.9));
+  opacity: 0.72;
+}
+
 /* Marquee Selection Box */
 .pg-marquee-box {
   position: absolute;
@@ -551,23 +558,39 @@ body {
   pointer-events: auto;
 }
 
-/* Multi-Select Floating Bar */
+/* Multi-Select Floating Bar — spacious, legible, never wraps button text */
 .pg-multi-bar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 999px;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 16px;
   background: var(--bg-secondary);
-  border: 1px solid var(--ring-primary);
+  border: 1.5px solid var(--ring-primary);
   box-shadow: var(--panel-shadow);
   max-width: 100%;
   flex-wrap: wrap;
   justify-content: center;
 }
 
+.pg-multi-bar .pg-btn {
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 15px;
+  font-size: 13.5px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+
+.pg-multi-bar .pg-icon-btn-sm {
+  width: 34px;
+  height: 34px;
+  font-size: 15px;
+  border-radius: 9px;
+}
+
 .pg-multi-count {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text-primary);
   padding: 0 4px;
@@ -577,24 +600,24 @@ body {
 .pg-multi-colors {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 6px;
+  gap: 7px;
+  padding: 0 10px;
   border-left: 1px solid var(--border-primary);
   border-right: 1px solid var(--border-primary);
 }
 
 .pg-multi-color-dot {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  border: 2px solid rgba(255, 255, 255, 0.35);
   cursor: pointer;
   padding: 0;
   transition: transform 0.12s;
 }
 
 .pg-multi-color-dot:hover {
-  transform: scale(1.25);
+  transform: scale(1.22);
 }
 
 .pg-root[data-fx="lite"] .pg-edge.working-flow {
@@ -886,29 +909,30 @@ body {
 .pg-attached-banner {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 8px 6px 13px;
-  border-radius: 999px;
-  background: rgba(79, 70, 229, 0.94);
+  gap: 12px;
+  padding: 8px 10px 8px 16px;
+  border-radius: 14px;
+  background: rgba(79, 70, 229, 0.95);
   color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   box-shadow: 0 8px 24px rgba(79, 70, 229, 0.42);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   max-width: 100%;
 }
 
 .pg-detach-btn {
   border: none;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.2);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
   font: inherit;
-  font-size: 11px;
+  font-size: 12.5px;
   font-weight: 700;
-  padding: 3px 9px;
+  padding: 5px 12px;
   cursor: pointer;
   flex-shrink: 0;
+  white-space: nowrap;
   transition: background 0.15s;
 }
 
@@ -1236,13 +1260,13 @@ body {
 .pg-toast {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
-  border-radius: 999px;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 14px;
   background: #18181b;
   color: #f4f4f5;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  font-size: 13px;
   font-weight: 500;
   box-shadow: var(--panel-shadow);
   max-width: 100%;
@@ -1256,15 +1280,16 @@ body {
 
 .pg-toast-action {
   border: none;
-  border-radius: 999px;
-  background: rgba(99, 102, 241, 0.85);
+  border-radius: 9px;
+  background: rgba(99, 102, 241, 0.9);
   color: #ffffff;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
-  padding: 3px 9px;
+  padding: 4px 11px;
   cursor: pointer;
   flex-shrink: 0;
+  white-space: nowrap;
   transition: filter 0.15s;
 }
 

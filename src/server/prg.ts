@@ -68,17 +68,21 @@ const textDecoder = new TextDecoder('utf-8');
 const textEncoder = new TextEncoder();
 
 class MsgPackExt {
-  constructor(
-    public readonly type: number,
-    public readonly data: Uint8Array,
-  ) {}
+  readonly type: number;
+  readonly data: Uint8Array;
+  constructor(type: number, data: Uint8Array) {
+    this.type = type;
+    this.data = data;
+  }
 }
 
 class MsgPackDecoder {
   private pos = 0;
   private readonly view: DataView;
+  private readonly data: Uint8Array;
 
-  constructor(private readonly data: Uint8Array) {
+  constructor(data: Uint8Array) {
+    this.data = data;
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
 

@@ -99,6 +99,8 @@ const elProgressPct = document.getElementById('progress-pct') as HTMLSpanElement
 const elStatusBar = document.getElementById('status-bar') as HTMLDivElement;
 
 const elFilePopover = document.getElementById('file-popover') as HTMLDivElement;
+const elBtnOpenPlayground = document.getElementById('btn-open-playground') as HTMLButtonElement;
+const elBtnResetPlayground = document.getElementById('btn-reset-playground') as HTMLButtonElement;
 const elOpenPathForm = document.getElementById('open-path-form') as HTMLFormElement;
 const elOpenPathInput = document.getElementById('open-path-input') as HTMLInputElement;
 const elCreatePrgForm = document.getElementById('create-prg-form') as HTMLFormElement;
@@ -2163,6 +2165,34 @@ elFilePickerBtn.addEventListener('click', (ev) => {
   ev.stopPropagation();
   closeRadialWheel();
   elFilePopover.classList.toggle('hidden');
+});
+
+elBtnOpenPlayground.addEventListener('click', () => {
+  elFilePopover.classList.add('hidden');
+  void (async () => {
+    isBusy = true;
+    try {
+      const { data, errorText } = await callTool('app_open_playground', { reset: false });
+      if (errorText) showToast(errorText, 3000);
+      if (data) applyPayload(data, true);
+    } finally {
+      isBusy = false;
+    }
+  })();
+});
+
+elBtnResetPlayground.addEventListener('click', () => {
+  elFilePopover.classList.add('hidden');
+  void (async () => {
+    isBusy = true;
+    try {
+      const { data, errorText } = await callTool('app_open_playground', { reset: true });
+      if (errorText) showToast(errorText, 3000);
+      if (data) applyPayload(data, true);
+    } finally {
+      isBusy = false;
+    }
+  })();
 });
 
 elOpenPathForm.addEventListener('submit', (ev) => {

@@ -10,7 +10,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const serverPath = path.join(rootDir, 'dist', 'server.mjs');
 
-const samplePrg = process.argv[2];
+const samplePrg =
+  process.argv[2] || path.join(rootDir, 'examples', 'welcome-playground.prg');
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-pane-e2e-'));
 const dataDir = path.join(tmpDir, 'data');
 
@@ -204,6 +205,15 @@ try {
   assert.ok(!cutEdgeRes.isError, 'app_delete_edges failed');
   assert.equal(cutEdgeRes.structuredContent.graph.edgeCount, addEdgeRes.structuredContent.graph.edgeCount - 1);
   console.log(`[e2e] app_batch_update_nodes + app_add_edge + app_delete_edges OK`);
+
+  // 11. Test built-in onboarding playground open & reset
+  const pgRes = await client.callTool({
+    name: 'app_open_playground',
+    arguments: { reset: true },
+  });
+  assert.ok(!pgRes.isError, 'app_open_playground failed');
+  assert.ok(pgRes.structuredContent.graph.nodeCount >= 18, 'Expected onboarding playground nodes');
+  console.log(`[e2e] app_open_playground(reset=true) OK (${pgRes.structuredContent.graph.nodeCount} nodes)`);
 
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);

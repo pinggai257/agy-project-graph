@@ -7,8 +7,10 @@
   "scripts": {
     "build:ui": "vite build",
     "build:server": "node scripts/build-server.mjs",
+    "build:demo": "node --experimental-strip-types scripts/build-demo-prg.mjs",
     "build": "npm run build:ui && npm run build:server",
     "install:plugin": "npm run build && node scripts/install-plugin.mjs",
+    "test:e2e": "node scripts/verify-e2e.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

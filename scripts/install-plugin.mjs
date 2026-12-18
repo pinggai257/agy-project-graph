@@ -31,6 +31,7 @@ const copies = [
   [path.join(rootDir, 'plugin', 'plugin.json'), path.join(targetDir, 'plugin.json')],
   [path.join(rootDir, 'plugin', 'mcp_config.json'), path.join(targetDir, 'mcp_config.json')],
   [path.join(rootDir, 'plugin', 'assets', 'logo.svg'), path.join(targetDir, 'assets', 'logo.svg')],
+  [path.join(rootDir, 'plugin', 'assets', 'welcome-playground.prg'), path.join(targetDir, 'assets', 'welcome-playground.prg')],
   [path.join(rootDir, 'README.md'), path.join(targetDir, 'README.md')],
   [serverJs, path.join(targetDir, 'dist', 'server.mjs')],
   [appHtml, path.join(targetDir, 'dist', 'app.html')],

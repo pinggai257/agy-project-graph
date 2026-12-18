@@ -50,6 +50,37 @@ const DATA_DIR =
   path.join(os.homedir(), '.gemini', 'config', 'plugins', 'project-graph-pane', '.data');
 
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const PLAYGROUND_FILE = path.join(DATA_DIR, 'welcome-playground.prg');
+
+function findPlaygroundTemplate(): string | null {
+  const candidates = [
+    path.resolve(__dirname, '..', 'assets', 'welcome-playground.prg'),
+    path.resolve(__dirname, '..', 'plugin', 'assets', 'welcome-playground.prg'),
+    path.resolve(__dirname, '..', 'examples', 'welcome-playground.prg'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function ensureWritablePlayground(reset = false): string | null {
+  const tpl = findPlaygroundTemplate();
+  if (!tpl) return fs.existsSync(PLAYGROUND_FILE) ? PLAYGROUND_FILE : null;
+  if (reset || !fs.existsSync(PLAYGROUND_FILE)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.copyFileSync(tpl, PLAYGROUND_FILE);
+    const bak = `${PLAYGROUND_FILE}.bak`;
+    if (reset && fs.existsSync(bak)) {
+      try {
+        fs.unlinkSync(bak);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  return PLAYGROUND_FILE;
+}
 
 interface PluginState {
   lastPrgPath?: string;
@@ -105,6 +136,10 @@ function discoverPrgFiles(): { path: string; name: string; mtimeMs: number }[] {
   }
   for (const r of state.recentFiles) {
     if (fs.existsSync(r)) candidates.add(path.resolve(r));
+  }
+  const pg = ensureWritablePlayground(false);
+  if (pg && fs.existsSync(pg)) {
+    candidates.add(path.resolve(pg));
   }
 
   const dirsToScan = [
@@ -162,6 +197,12 @@ function resolvePrgPath(explicitPath?: string): string | null {
   const envDefault = process.env.PROJECT_GRAPH_DEFAULT_PRG;
   if (envDefault && fs.existsSync(envDefault)) {
     return path.resolve(envDefault);
+  }
+
+  // Built-in interactive onboarding & dev playground as default for first-time users!
+  const playground = ensureWritablePlayground(false);
+  if (playground && fs.existsSync(playground)) {
+    return path.resolve(playground);
   }
 
   const discovered = discoverPrgFiles();
@@ -610,6 +651,17 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         },
         _meta: { ui: { visibility: ['app'] } },
       },
+      {
+        name: 'app_open_playground',
+        description: 'App-only: open or reset the built-in interactive onboarding playground .prg file.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            reset: { type: 'boolean' },
+          },
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
     ],
   };
 });
@@ -925,6 +977,24 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: buildGraphStructuredPayload(
           doc,
           { toast: `已斩断 ${deletedCount} 条连线（可 Ctrl+Z 撤销）` },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_open_playground') {
+      const reset = Boolean(args.reset);
+      const pgPath = ensureWritablePlayground(reset);
+      if (!pgPath) {
+        throw new Error('Built-in welcome-playground.prg template not found.');
+      }
+      rememberPrgPath(pgPath);
+      const doc = loadGraphDocument(pgPath);
+      return {
+        content: [{ type: 'text', text: `${reset ? 'Reset' : 'Opened'} playground: ${pgPath}` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: reset ? '🔄 新手练习场已重置为初始状态' : '🎮 已切换到新手练习场（放心随便测！）' },
           true,
         ),
       };

@@ -1277,6 +1277,235 @@ export function undoPrgFromBackup(filePath: string): GraphDocument {
   return loadGraphDocument(resolved);
 }
 
+function remapStageAfterRemoval(
+  stage: Record<string, unknown>[],
+  removedIndices: Set<number>,
+): Record<string, unknown>[] {
+  const keptOldIndices: number[] = [];
+  const oldToNew = new Map<number, number>();
+
+  for (let i = 0; i < stage.length; i++) {
+    if (removedIndices.has(i)) continue;
+    const item = stage[i];
+    if (
+      item &&
+      typeof item === 'object' &&
+      (item._ === 'LineEdge' || item._ === 'CubicCatmullRomSplineEdge')
+    ) {
+      const assoc = Array.isArray(item.associationList) ? item.associationList : [];
+      const referencesRemoved = assoc.some((ref) => {
+        const idx = parseStageRefIndex(ref);
+        return idx !== null && removedIndices.has(idx);
+      });
+      if (referencesRemoved) continue;
+    }
+    oldToNew.set(i, keptOldIndices.length);
+    keptOldIndices.push(i);
+  }
+
+  const remapRef = (val: unknown): unknown => {
+    if (!val || typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val.map(remapRef);
+    const obj = val as Record<string, unknown>;
+    if (typeof obj.$ === 'string' && /^\/\d+$/.test(obj.$)) {
+      const oldIdx = Number.parseInt(obj.$.slice(1), 10);
+      const newIdx = oldToNew.get(oldIdx);
+      if (newIdx !== undefined) return { $: `/${newIdx}` };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[k] = remapRef(v);
+    }
+    return out;
+  };
+
+  return keptOldIndices.map((oldIdx) => remapRef(stage[oldIdx]) as Record<string, unknown>);
+}
+
+export function batchUpdateNodesInPrg(
+  filePath: string,
+  updates: {
+    nodeIds?: string[];
+    status?: StatusPreset;
+    positions?: { id: string; x: number; y: number }[];
+  },
+): { doc: GraphDocument; updatedCount: number } {
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  let updatedCount = 0;
+
+  if (updates.status !== undefined && Array.isArray(updates.nodeIds) && updates.nodeIds.length > 0) {
+    const [r, g, b, a] = COLOR_PRESETS[updates.status] ?? COLOR_PRESETS.default;
+    const idSet = new Set(updates.nodeIds);
+    for (let i = 0; i < stage.length; i++) {
+      const item = stage[i];
+      if (!item || typeof item !== 'object' || item._ !== 'TextNode') continue;
+      const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `stage-${i}`;
+      if (idSet.has(uid)) {
+        item.color = { _: 'Color', r, g, b, a };
+        updatedCount++;
+      }
+    }
+  }
+
+  if (Array.isArray(updates.positions) && updates.positions.length > 0) {
+    const posMap = new Map(updates.positions.map((p) => [p.id, p]));
+    for (let i = 0; i < stage.length; i++) {
+      const item = stage[i];
+      if (!item || typeof item !== 'object' || item._ !== 'TextNode') continue;
+      const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `stage-${i}`;
+      const pos = posMap.get(uid);
+      if (!pos) continue;
+      const text = typeof item.text === 'string' ? item.text : '';
+      const est = estimateNodeSize(text);
+      let width = est.width;
+      let height = est.height;
+      const box = item.collisionBox as Record<string, unknown> | undefined;
+      const shapes = Array.isArray(box?.shapes) ? (box.shapes as Record<string, unknown>[]) : [];
+      const rect = shapes[0];
+      if (rect && typeof rect === 'object') {
+        const size = rect.size as Record<string, unknown> | undefined;
+        if (size && typeof size.x === 'number' && typeof size.y === 'number') {
+          width = size.x;
+          height = size.y;
+        }
+      }
+      item.collisionBox = {
+        _: 'CollisionBox',
+        shapes: [
+          {
+            _: 'Rectangle',
+            location: {
+              _: 'Vector',
+              x: Math.round(pos.x * 100) / 100,
+              y: Math.round(pos.y * 100) / 100,
+            },
+            size: { _: 'Vector', x: width, y: height },
+          },
+        ],
+      };
+      updatedCount++;
+    }
+  }
+
+  if (updatedCount > 0) {
+    writePrgArchive(resolved, stage, archive, true);
+  }
+  return { doc: loadGraphDocument(resolved), updatedCount };
+}
+
+export function batchDeleteNodesInPrg(
+  filePath: string,
+  nodeIds: string[],
+): { doc: GraphDocument; deletedCount: number } {
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const idSet = new Set(nodeIds);
+  const toRemove = new Set<number>();
+  let totalTextNodes = 0;
+
+  for (let i = 0; i < stage.length; i++) {
+    const item = stage[i];
+    if (!item || typeof item !== 'object' || item._ !== 'TextNode') continue;
+    totalTextNodes++;
+    const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `stage-${i}`;
+    if (idSet.has(uid)) toRemove.add(i);
+  }
+
+  if (toRemove.size === 0) {
+    return { doc: loadGraphDocument(resolved), deletedCount: 0 };
+  }
+  if (totalTextNodes - toRemove.size <= 0) {
+    throw new Error('PROTECTED_LAST_NODE: 不能删光所有节点，图谱至少需要保留 1 个节点。');
+  }
+
+  const newStage = remapStageAfterRemoval(stage, toRemove);
+  writePrgArchive(resolved, newStage, archive, true);
+  return { doc: loadGraphDocument(resolved), deletedCount: toRemove.size };
+}
+
+export function addEdgeInPrg(
+  filePath: string,
+  sourceId: string,
+  targetId: string,
+  edgeText = '',
+): { doc: GraphDocument; edgeId: string } {
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const srcIdx = findTargetNodeIndex(stage, sourceId);
+  const dstIdx = findTargetNodeIndex(stage, targetId);
+  if (srcIdx === dstIdx) {
+    throw new Error('Cannot connect a node to itself.');
+  }
+
+  // Prevent duplicate edge in same direction
+  for (const item of stage) {
+    if (!item || typeof item !== 'object') continue;
+    if (item._ !== 'LineEdge' && item._ !== 'CubicCatmullRomSplineEdge') continue;
+    const assoc = Array.isArray(item.associationList) ? item.associationList : [];
+    if (assoc.length < 2) continue;
+    if (parseStageRefIndex(assoc[0]) === srcIdx && parseStageRefIndex(assoc[1]) === dstIdx) {
+      throw new Error('EDGE_EXISTS: 这两个节点之间已经存在连线了。');
+    }
+  }
+
+  const edgeId = crypto.randomUUID();
+  stage.push({
+    _: 'LineEdge',
+    associationList: [{ $: `/${srcIdx}` }, { $: `/${dstIdx}` }],
+    color: { _: 'Color', r: 0, g: 0, b: 0, a: 0 },
+    targetRectangleRate: { _: 'Vector', x: 0.01, y: 0.5 },
+    sourceRectangleRate: { _: 'Vector', x: 0.99, y: 0.5 },
+    uuid: edgeId,
+    text: edgeText,
+    lineType: 'solid',
+  });
+
+  writePrgArchive(resolved, stage, archive, true);
+  return { doc: loadGraphDocument(resolved), edgeId };
+}
+
+export function deleteEdgesInPrg(
+  filePath: string,
+  edgeIds: string[],
+): { doc: GraphDocument; deletedCount: number } {
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const idSet = new Set(edgeIds);
+  const toRemove = new Set<number>();
+  for (let i = 0; i < stage.length; i++) {
+    const item = stage[i];
+    if (!item || typeof item !== 'object') continue;
+    if (item._ !== 'LineEdge' && item._ !== 'CubicCatmullRomSplineEdge') continue;
+    const uid = typeof item.uuid === 'string' && item.uuid ? item.uuid : `edge-${i}`;
+    if (idSet.has(uid)) toRemove.add(i);
+  }
+
+  if (toRemove.size === 0) {
+    return { doc: loadGraphDocument(resolved), deletedCount: 0 };
+  }
+
+  const newStage = remapStageAfterRemoval(stage, toRemove);
+  writePrgArchive(resolved, newStage, archive, true);
+  return { doc: loadGraphDocument(resolved), deletedCount: toRemove.size };
+}
+
 export function summarizeGraphForModel(doc: GraphDocument, maxNodes = 80): string {
   const byId = new Map(doc.nodes.map((n) => [n.id, n]));
   const roots = doc.nodes.filter((n) => !n.parentId);

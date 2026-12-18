@@ -12,8 +12,12 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import {
   addChildNodeInPrg,
+  addEdgeInPrg,
   autoLayoutPrg,
+  batchDeleteNodesInPrg,
+  batchUpdateNodesInPrg,
   createNewPrg,
+  deleteEdgesInPrg,
   deleteNodeInPrg,
   loadGraphDocument,
   moveNodeInPrg,
@@ -539,6 +543,73 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
         },
       },
+      {
+        name: 'app_batch_update_nodes',
+        description: 'App-only: batch update status or positions of multiple selected nodes.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_ids: { type: 'array', items: { type: 'string' } },
+            status: { type: 'string', enum: VALID_STATUSES },
+            positions: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  x: { type: 'number' },
+                  y: { type: 'number' },
+                },
+                required: ['id', 'x', 'y'],
+              },
+            },
+          },
+          required: ['prg_path'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_batch_delete_nodes',
+        description: 'App-only: batch delete multiple selected nodes.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_ids: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['prg_path', 'node_ids'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_add_edge',
+        description: 'App-only: connect two nodes with a directed edge.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            source_id: { type: 'string' },
+            target_id: { type: 'string' },
+            edge_text: { type: 'string' },
+          },
+          required: ['prg_path', 'source_id', 'target_id'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'app_delete_edges',
+        description: 'App-only: sever one or more edges by ID.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            edge_ids: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['prg_path', 'edge_ids'],
+        },
+        _meta: { ui: { visibility: ['app'] } },
+      },
     ],
   };
 });
@@ -790,6 +861,70 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: buildGraphStructuredPayload(
           doc,
           { toast: `已创建新图谱「${doc.fileName}」` },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_batch_update_nodes') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeIds = Array.isArray(args.node_ids)
+        ? args.node_ids.filter((x): x is string => typeof x === 'string')
+        : undefined;
+      const status = args.status !== undefined ? assertStatus(args.status) : undefined;
+      const positions = Array.isArray(args.positions)
+        ? (args.positions as { id: string; x: number; y: number }[])
+        : undefined;
+      const { doc, updatedCount } = batchUpdateNodesInPrg(prgPath, { nodeIds, status, positions });
+      return {
+        content: [{ type: 'text', text: `Batch updated ${updatedCount} node(s)` }],
+        structuredContent: buildGraphStructuredPayload(doc, undefined, true),
+      };
+    }
+
+    if (name === 'app_batch_delete_nodes') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeIds = Array.isArray(args.node_ids)
+        ? args.node_ids.filter((x): x is string => typeof x === 'string')
+        : [];
+      const { doc, deletedCount } = batchDeleteNodesInPrg(prgPath, nodeIds);
+      return {
+        content: [{ type: 'text', text: `Deleted ${deletedCount} node(s)` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: `已批量删除 ${deletedCount} 个节点（可 Ctrl+Z 撤销）` },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_add_edge') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const sourceId = String(args.source_id ?? '').trim();
+      const targetId = String(args.target_id ?? '').trim();
+      const edgeText = typeof args.edge_text === 'string' ? args.edge_text : '';
+      const { doc, edgeId } = addEdgeInPrg(prgPath, sourceId, targetId, edgeText);
+      return {
+        content: [{ type: 'text', text: `Connected edge ${edgeId}` }],
+        structuredContent: buildGraphStructuredPayload(doc, { toast: '已连接新连线' }, true),
+      };
+    }
+
+    if (name === 'app_delete_edges') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const edgeIds = Array.isArray(args.edge_ids)
+        ? args.edge_ids.filter((x): x is string => typeof x === 'string')
+        : [];
+      const { doc, deletedCount } = deleteEdgesInPrg(prgPath, edgeIds);
+      return {
+        content: [{ type: 'text', text: `Deleted ${deletedCount} edge(s)` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: `已斩断 ${deletedCount} 条连线（可 Ctrl+Z 撤销）` },
           true,
         ),
       };

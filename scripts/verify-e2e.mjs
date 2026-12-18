@@ -171,6 +171,40 @@ try {
   assert.ok(protectRes.isError, 'Deleting all nodes should be blocked (PROTECTED_LAST_NODE)');
   console.log(`[e2e] app_create_graph + last-node protection OK`);
 
+  // 10. Test V0.2.1 batch update + add_edge + delete_edges
+  const batchRes = await client.callTool({
+    name: 'app_batch_update_nodes',
+    arguments: {
+      prg_path: freshPrg,
+      node_ids: [freshNodes[1].id, freshNodes[2].id],
+      status: 'done',
+    },
+  });
+  assert.ok(!batchRes.isError, 'app_batch_update_nodes failed');
+  const addEdgeRes = await client.callTool({
+    name: 'app_add_edge',
+    arguments: {
+      prg_path: freshPrg,
+      source_id: freshNodes[1].id,
+      target_id: freshNodes[2].id,
+    },
+  });
+  assert.ok(!addEdgeRes.isError, 'app_add_edge failed');
+  const newEdge = addEdgeRes.structuredContent.graph.edges.find(
+    (e) => e.sourceId === freshNodes[1].id && e.targetId === freshNodes[2].id,
+  );
+  assert.ok(newEdge, 'Added edge missing');
+  const cutEdgeRes = await client.callTool({
+    name: 'app_delete_edges',
+    arguments: {
+      prg_path: freshPrg,
+      edge_ids: [newEdge.id],
+    },
+  });
+  assert.ok(!cutEdgeRes.isError, 'app_delete_edges failed');
+  assert.equal(cutEdgeRes.structuredContent.graph.edgeCount, addEdgeRes.structuredContent.graph.edgeCount - 1);
+  console.log(`[e2e] app_batch_update_nodes + app_add_edge + app_delete_edges OK`);
+
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);
 } finally {

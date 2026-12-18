@@ -151,8 +151,12 @@
           <g id="viewport">
             <g id="edges-layer"></g>
             <g id="nodes-layer"></g>
+            <path id="connect-preview" class="pg-connect-preview hidden" marker-end="url(#pg-arrow-active)" />
           </g>
         </svg>
+
+        <!-- Marquee Box Selection Overlay -->
+        <div id="marquee-box" class="pg-marquee-box hidden"></div>
 
         <!-- Tactile Micro-FX Overlay Canvas (zero CPU when idle, hidden in lite mode) -->
         <canvas id="fx-canvas" class="pg-fx-canvas"></canvas>
@@ -199,6 +203,22 @@
         <div id="attached-banner" class="pg-attached-banner hidden">
           <span id="attached-label">📎 已挂载节点上下文</span>
           <button id="btn-clear-context" class="pg-link-btn" title="清除已挂载上下文">清除</button>
+        </div>
+
+        <!-- Multi-Select Floating Action Bar -->
+        <div id="multi-bar" class="pg-multi-bar hidden" role="toolbar" aria-label="多选批量操作栏">
+          <span id="multi-count" class="pg-multi-count">已选 0 个</span>
+          <div id="multi-colors" class="pg-multi-colors"></div>
+          <button id="btn-multi-attach" class="pg-btn pg-btn-secondary pg-btn-sm hidden" title="将所有选中节点打包挂载为对话上下文">
+            📎 批量附到对话
+          </button>
+          <button id="btn-multi-advance" class="pg-btn pg-btn-primary pg-btn-sm hidden" title="让 Agent 针对这批节点规划并推进">
+            🚀 批量推进
+          </button>
+          <button id="btn-multi-delete" class="pg-icon-btn pg-icon-btn-sm pg-danger-btn" title="批量删除选中节点 (Del)">
+            🗑️
+          </button>
+          <button id="btn-multi-clear" class="pg-icon-btn pg-icon-btn-sm" title="取消多选 (Esc)">✕</button>
         </div>
 
         <!-- Node Inspector Popover -->

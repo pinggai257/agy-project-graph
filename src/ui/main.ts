@@ -111,6 +111,8 @@ const elStageWrap = document.getElementById('stage-wrap') as HTMLElement;
 const elViewport = document.getElementById('viewport') as unknown as SVGGElement;
 const elEdgesLayer = document.getElementById('edges-layer') as unknown as SVGGElement;
 const elNodesLayer = document.getElementById('nodes-layer') as unknown as SVGGElement;
+const elConnectPreview = document.getElementById('connect-preview') as unknown as SVGPathElement;
+const elMarqueeBox = document.getElementById('marquee-box') as HTMLDivElement;
 const elGridPattern = document.getElementById('pg-grid-pattern') as unknown as SVGPatternElement;
 const elFxCanvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
 
@@ -133,6 +135,14 @@ const elZoomLabel = document.getElementById('zoom-label') as HTMLSpanElement;
 const elAttachedBanner = document.getElementById('attached-banner') as HTMLDivElement;
 const elAttachedLabel = document.getElementById('attached-label') as HTMLSpanElement;
 const elBtnClearContext = document.getElementById('btn-clear-context') as HTMLButtonElement;
+
+const elMultiBar = document.getElementById('multi-bar') as HTMLDivElement;
+const elMultiCount = document.getElementById('multi-count') as HTMLSpanElement;
+const elMultiColors = document.getElementById('multi-colors') as HTMLDivElement;
+const elBtnMultiAttach = document.getElementById('btn-multi-attach') as HTMLButtonElement;
+const elBtnMultiAdvance = document.getElementById('btn-multi-advance') as HTMLButtonElement;
+const elBtnMultiDelete = document.getElementById('btn-multi-delete') as HTMLButtonElement;
+const elBtnMultiClear = document.getElementById('btn-multi-clear') as HTMLButtonElement;
 
 const elNodePanel = document.getElementById('node-panel') as HTMLElement;
 const elPanelBreadcrumb = document.getElementById('panel-breadcrumb') as HTMLDivElement;
@@ -167,6 +177,7 @@ let fxMode: FxMode = prefersReducedMotion ? 'lite' : 'rich';
 let currentGraph: GraphDocument | null = null;
 let discoveredFiles: DiscoveredFile[] = [];
 let selectedNodeId: string | null = null;
+let selectedNodeIds = new Set<string>();
 let searchQuery = '';
 let statusFilter: NodeStatus | null = null;
 let collapsedNodeIds = new Set<string>();
@@ -180,6 +191,7 @@ let inlineRenameNodeId: string | null = null;
 let radialNodeId: string | null = null;
 let lastPopNodeId: string | null = null;
 let lastShakeNodeId: string | null = null;
+let spacePressed = false;
 
 // Host capabilities
 let canMessage = false;
@@ -189,25 +201,58 @@ let canCallServerTools = true;
 // Pan, Zoom & Inertia
 const cam = { x: 0, y: 0, scale: 1 };
 let isPanning = false;
-let panButton = 0;
+let panButton = 1;
 let panStart = { x: 0, y: 0, camX: 0, camY: 0 };
 let panVelocity = { vx: 0, vy: 0, lastX: 0, lastY: 0, lastT: 0 };
 let inertiaRaf: number | null = null;
 
-// Node Dragging State
+// Left-Button Marquee Selection State
+let marqueeState: {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  active: boolean;
+  shiftKey: boolean;
+  baseSelection: Set<string>;
+} | null = null;
+
+// Node Dragging State (supports single or multi-node group drag!)
 let dragNodeState: {
-  node: GraphNode;
+  leadNode: GraphNode;
+  items: { node: GraphNode; origX: number; origY: number; groupEl: SVGGElement | null }[];
   pointerId: number;
   startClientX: number;
   startClientY: number;
-  origX: number;
-  origY: number;
   moved: boolean;
-  groupEl: SVGGElement;
+  shiftKey: boolean;
 } | null = null;
 
-// Right-mouse empty-canvas luminous trail
-let isRightSweeping = false;
+// Right-Button on Node: short click = radial wheel, drag >= 8px = connect edge!
+let rightConnectState: {
+  sourceNode: GraphNode;
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  dragging: boolean;
+  hoverTargetId: string | null;
+} | null = null;
+
+// Right-Button on Empty Canvas: Blade Cut edges!
+let bladeState: {
+  lastX: number;
+  lastY: number;
+  hitEdgeIds: Set<string>;
+  hitPoints: { x: number; y: number }[];
+} | null = null;
+
+// Cached rendered edge polylines in world coords for instant blade-cut intersection
+interface RenderedEdgeGeom {
+  edgeId: string;
+  pts: { x: number; y: number }[];
+  el: SVGPathElement;
+}
+let renderedEdgeGeoms: RenderedEdgeGeom[] = [];
 
 // =============================================================================
 // Lightweight On-Demand Tactile FX Engine (0% CPU when idle!)
@@ -234,6 +279,7 @@ interface FxTrailPoint {
   x: number;
   y: number;
   alpha: number;
+  cutting?: boolean;
 }
 interface FxAnchor {
   x: number;
@@ -309,7 +355,7 @@ function tickFx(): void {
     ctx.restore();
   }
 
-  // 3. Right-mouse luminous ribbon trail
+  // 3. Right-mouse luminous blade / ribbon trail
   if (fxTrail.length > 1) {
     ctx.save();
     ctx.lineCap = 'round';
@@ -317,8 +363,10 @@ function tickFx(): void {
     for (let i = 1; i < fxTrail.length; i++) {
       const a = fxTrail[i - 1];
       const b = fxTrail[i];
-      ctx.strokeStyle = `rgba(129, 140, 248, ${b.alpha.toFixed(3)})`;
-      ctx.lineWidth = Math.max(1.2, b.alpha * 6);
+      ctx.strokeStyle = b.cutting
+        ? `rgba(244, 63, 94, ${b.alpha.toFixed(3)})`
+        : `rgba(129, 140, 248, ${b.alpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.4, b.alpha * (b.cutting ? 7.5 : 5.5));
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -504,6 +552,9 @@ function updateCapabilitiesUI(): void {
   elBtnAdvanceNode.classList.toggle('hidden', !canMessage);
   elBtnAdvanceNew.classList.toggle('hidden', !canMessage);
   elAgentActions.classList.toggle('hidden', !canMessage && !canUpdateModelContext);
+
+  elBtnMultiAttach.classList.toggle('hidden', !canUpdateModelContext);
+  elBtnMultiAdvance.classList.toggle('hidden', !canMessage);
 }
 
 // =============================================================================
@@ -584,7 +635,15 @@ function nodeFillAndStroke(node: GraphNode): { fill: string; stroke: string; tex
   return { fill, stroke, textColor, dot };
 }
 
-function computeEdgePath(src: GraphNode, dst: GraphNode): { d: string; midX: number; midY: number } {
+function computeEdgeBezier(src: GraphNode, dst: GraphNode): {
+  d: string;
+  midX: number;
+  midY: number;
+  p0: [number, number];
+  p1: [number, number];
+  p2: [number, number];
+  p3: [number, number];
+} {
   const srcCx = src.x + src.width / 2;
   const srcCy = src.y + src.height / 2;
   const dstCx = dst.x + dst.width / 2;
@@ -617,6 +676,10 @@ function computeEdgePath(src: GraphNode, dst: GraphNode): { d: string; midX: num
       d: `M ${sx} ${sy} C ${sx} ${c1y}, ${tx} ${c2y}, ${tx} ${ty}`,
       midX: (sx + tx) / 2,
       midY: (sy + ty) / 2,
+      p0: [sx, sy],
+      p1: [sx, c1y],
+      p2: [tx, c2y],
+      p3: [tx, ty],
     };
   }
 
@@ -627,7 +690,65 @@ function computeEdgePath(src: GraphNode, dst: GraphNode): { d: string; midX: num
     d: `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ty}, ${tx} ${ty}`,
     midX: (sx + tx) / 2,
     midY: (sy + ty) / 2,
+    p0: [sx, sy],
+    p1: [c1x, sy],
+    p2: [c2x, ty],
+    p3: [tx, ty],
   };
+}
+
+function sampleCubicBezier(
+  p0: [number, number],
+  p1: [number, number],
+  p2: [number, number],
+  p3: [number, number],
+  steps = 10,
+): { x: number; y: number }[] {
+  const pts: { x: number; y: number }[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x =
+      mt * mt * mt * p0[0] +
+      3 * mt * mt * t * p1[0] +
+      3 * mt * t * t * p2[0] +
+      t * t * t * p3[0];
+    const y =
+      mt * mt * mt * p0[1] +
+      3 * mt * mt * t * p1[1] +
+      3 * mt * t * t * p2[1] +
+      t * t * t * p3[1];
+    pts.push({ x, y });
+  }
+  return pts;
+}
+
+function segmentsIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): { x: number; y: number } | null {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-6) return null;
+  const u = ((cx - ax) * rY - (cy - ay) * rX) / denom;
+  const t = ((cx - ax) * sY - (cy - ay) * sX) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { x: ax + t * rX, y: ay + t * rY };
+  }
+  return null;
+}
+
+function stageToWorldCoords(sx: number, sy: number): { x: number; y: number } {
+  return { x: (sx - cam.x) / cam.scale, y: (sy - cam.y) / cam.scale };
 }
 
 // =============================================================================
@@ -790,6 +911,7 @@ function renderEdgesOnly(hiddenIds: Set<string>, matchedIds: Set<string>, hasFil
   if (!currentGraph) return;
   const nodeById = new Map(currentGraph.nodes.map((n) => [n.id, n]));
   elEdgesLayer.innerHTML = '';
+  renderedEdgeGeoms = [];
 
   for (const edge of currentGraph.edges) {
     if (hiddenIds.has(edge.sourceId) || hiddenIds.has(edge.targetId)) continue;
@@ -797,20 +919,21 @@ function renderEdgesOnly(hiddenIds: Set<string>, matchedIds: Set<string>, hasFil
     const dst = nodeById.get(edge.targetId);
     if (!src || !dst) continue;
 
-    const { d, midX, midY } = computeEdgePath(src, dst);
+    const bez = computeEdgeBezier(src, dst);
     const isConnectedToSelected =
-      selectedNodeId !== null && (edge.sourceId === selectedNodeId || edge.targetId === selectedNodeId);
+      selectedNodeIds.has(edge.sourceId) || selectedNodeIds.has(edge.targetId);
     const isWorking = workingNodeIds.has(edge.sourceId) || workingNodeIds.has(edge.targetId);
+    const isCutting = Boolean(bladeState?.hitEdgeIds.has(edge.id));
     const isDimmed =
       hasFilter && !(matchedIds.has(edge.sourceId) || matchedIds.has(edge.targetId));
 
     const pathEl = document.createElementNS(SVG_NS, 'path');
-    pathEl.setAttribute('d', d);
+    pathEl.setAttribute('d', bez.d);
     pathEl.setAttribute(
       'class',
-      `pg-edge${isWorking ? ' working-flow' : isConnectedToSelected ? ' active' : ''}${isDimmed ? ' dimmed' : ''}`,
+      `pg-edge${isCutting ? ' cutting' : isWorking ? ' working-flow' : isConnectedToSelected ? ' active' : ''}${isDimmed ? ' dimmed' : ''}`,
     );
-    if (edge.lineType === 'dashed' && !isWorking) {
+    if (edge.lineType === 'dashed' && !isWorking && !isCutting) {
       pathEl.setAttribute('stroke-dasharray', '6 5');
     }
     pathEl.setAttribute(
@@ -819,10 +942,16 @@ function renderEdgesOnly(hiddenIds: Set<string>, matchedIds: Set<string>, hasFil
     );
     elEdgesLayer.appendChild(pathEl);
 
+    renderedEdgeGeoms.push({
+      edgeId: edge.id,
+      pts: sampleCubicBezier(bez.p0, bez.p1, bez.p2, bez.p3, 10),
+      el: pathEl,
+    });
+
     if (edge.text) {
       const label = document.createElementNS(SVG_NS, 'text');
-      label.setAttribute('x', String(midX));
-      label.setAttribute('y', String(midY - 8));
+      label.setAttribute('x', String(bez.midX));
+      label.setAttribute('y', String(bez.midY - 8));
       label.setAttribute('class', 'pg-edge-label');
       label.textContent = edge.text;
       elEdgesLayer.appendChild(label);
@@ -870,16 +999,18 @@ function renderGraph(): void {
     if (hiddenIds.has(node.id)) continue;
 
     const g = document.createElementNS(SVG_NS, 'g');
-    const isSelected = node.id === selectedNodeId;
+    const isSelected = selectedNodeIds.has(node.id);
     const isMatch = q.length > 0 && matchedIds.has(node.id);
     const isDimmed = hasFilter && !matchedIds.has(node.id);
     const isWorking = workingNodeIds.has(node.id);
     const isCollapsed = collapsedNodeIds.has(node.id);
+    const isConnectTarget = rightConnectState?.hoverTargetId === node.id;
 
     g.setAttribute(
       'class',
-      `pg-node-g${isSelected ? ' selected' : ''}${isMatch ? ' match' : ''}${isWorking ? ' working' : ''}${isDimmed ? ' dimmed' : ''}`,
+      `pg-node-g${isSelected ? ' selected' : ''}${isConnectTarget ? ' connect-target' : ''}${isMatch ? ' match' : ''}${isWorking ? ' working' : ''}${isDimmed ? ' dimmed' : ''}`,
     );
+    g.setAttribute('data-node-g', node.id);
     g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
 
     const inner = document.createElementNS(SVG_NS, 'g');
@@ -968,11 +1099,28 @@ function renderGraph(): void {
 
     g.appendChild(inner);
 
-    // Node pointer interactions: left drag-to-move / click select, right-click radial wheel, double-click rename
+    // Node pointer interactions:
+    // - Middle button (1) or Space+Left: let event bubble up to stage for universal canvas pan!
+    // - Left button (0): drag single node or entire multi-selected group; click selects
+    // - Right button (2): short click = radial status wheel; drag >= 8px = connect edge to target node!
     g.addEventListener('pointerdown', (ev) => {
+      if (ev.button === 1 || (ev.button === 0 && spacePressed)) {
+        return; // Bubble to elStageWrap so middle-drag works everywhere, even on top of nodes!
+      }
       if (ev.button === 2) {
         ev.stopPropagation();
-        openRadialWheel(node, ev.clientX, ev.clientY);
+        closeRadialWheel();
+        elFilePopover.classList.add('hidden');
+        stopInertia();
+        rightConnectState = {
+          sourceNode: node,
+          pointerId: ev.pointerId,
+          startClientX: ev.clientX,
+          startClientY: ev.clientY,
+          dragging: false,
+          hoverTargetId: null,
+        };
+        g.setPointerCapture(ev.pointerId);
         return;
       }
       if (ev.button !== 0) return;
@@ -980,44 +1128,139 @@ function renderGraph(): void {
       closeRadialWheel();
       elFilePopover.classList.add('hidden');
       stopInertia();
+
+      const groupNodes =
+        selectedNodeIds.has(node.id) && selectedNodeIds.size > 1 && !ev.shiftKey
+          ? currentGraph!.nodes.filter((n) => selectedNodeIds.has(n.id))
+          : [node];
+
       dragNodeState = {
-        node,
+        leadNode: node,
+        items: groupNodes.map((n) => ({
+          node: n,
+          origX: n.x,
+          origY: n.y,
+          groupEl: elNodesLayer.querySelector(`[data-node-g="${CSS.escape(n.id)}"]`) as SVGGElement | null,
+        })),
         pointerId: ev.pointerId,
         startClientX: ev.clientX,
         startClientY: ev.clientY,
-        origX: node.x,
-        origY: node.y,
         moved: false,
-        groupEl: g,
+        shiftKey: ev.shiftKey,
       };
       g.setPointerCapture(ev.pointerId);
     });
 
     g.addEventListener('pointermove', (ev) => {
-      if (!dragNodeState || dragNodeState.node.id !== node.id) return;
+      if (rightConnectState && rightConnectState.sourceNode.id === node.id) {
+        const dist = Math.hypot(
+          ev.clientX - rightConnectState.startClientX,
+          ev.clientY - rightConnectState.startClientY,
+        );
+        if (!rightConnectState.dragging && dist < 8) return;
+        rightConnectState.dragging = true;
+
+        const stagePt = stageLocalCoords(ev.clientX, ev.clientY);
+        const worldPt = stageToWorldCoords(stagePt.x, stagePt.y);
+
+        // Hit-test target node under cursor
+        let hitTarget: GraphNode | null = null;
+        if (currentGraph) {
+          for (const candidate of currentGraph.nodes) {
+            if (candidate.id === node.id || hiddenIds.has(candidate.id)) continue;
+            if (
+              worldPt.x >= candidate.x - 10 &&
+              worldPt.x <= candidate.x + candidate.width + 10 &&
+              worldPt.y >= candidate.y - 10 &&
+              worldPt.y <= candidate.y + candidate.height + 10
+            ) {
+              hitTarget = candidate;
+              break;
+            }
+          }
+        }
+
+        const prevHover = rightConnectState.hoverTargetId;
+        rightConnectState.hoverTargetId = hitTarget ? hitTarget.id : null;
+        if (prevHover !== rightConnectState.hoverTargetId) {
+          if (prevHover) {
+            elNodesLayer
+              .querySelector(`[data-node-g="${CSS.escape(prevHover)}"]`)
+              ?.classList.remove('connect-target');
+          }
+          if (rightConnectState.hoverTargetId) {
+            elNodesLayer
+              .querySelector(`[data-node-g="${CSS.escape(rightConnectState.hoverTargetId)}"]`)
+              ?.classList.add('connect-target');
+          }
+        }
+
+        // Draw preview Bézier curve from source node to target/cursor
+        const sx = node.x + node.width / 2;
+        const sy = node.y + node.height / 2;
+        const tx = hitTarget ? hitTarget.x + hitTarget.width / 2 : worldPt.x;
+        const ty = hitTarget ? hitTarget.y + hitTarget.height / 2 : worldPt.y;
+        const dx = Math.max(40, Math.abs(tx - sx) * 0.45);
+        const c1x = tx >= sx ? sx + dx : sx - dx;
+        const c2x = tx >= sx ? tx - dx : tx + dx;
+        elConnectPreview.setAttribute('d', `M ${sx} ${sy} C ${c1x} ${sy}, ${c2x} ${ty}, ${tx} ${ty}`);
+        elConnectPreview.classList.remove('hidden');
+        return;
+      }
+
+      if (!dragNodeState || dragNodeState.leadNode.id !== node.id) return;
       const dxScreen = ev.clientX - dragNodeState.startClientX;
       const dyScreen = ev.clientY - dragNodeState.startClientY;
       if (!dragNodeState.moved && Math.hypot(dxScreen, dyScreen) < 6) return;
 
       dragNodeState.moved = true;
-      g.classList.add('dragging');
-      node.x = dragNodeState.origX + dxScreen / cam.scale;
-      node.y = dragNodeState.origY + dyScreen / cam.scale;
-      g.setAttribute('transform', `translate(${node.x.toFixed(2)}, ${node.y.toFixed(2)})`);
+      const dxWorld = dxScreen / cam.scale;
+      const dyWorld = dyScreen / cam.scale;
+      for (const item of dragNodeState.items) {
+        item.node.x = item.origX + dxWorld;
+        item.node.y = item.origY + dyWorld;
+        if (item.groupEl) {
+          item.groupEl.classList.add('dragging');
+          item.groupEl.setAttribute('transform', `translate(${item.node.x.toFixed(2)}, ${item.node.y.toFixed(2)})`);
+        }
+      }
       renderEdgesOnly(hiddenIds, matchedIds, hasFilter);
     });
 
     g.addEventListener('pointerup', (ev) => {
-      if (!dragNodeState || dragNodeState.node.id !== node.id) return;
+      if (rightConnectState && rightConnectState.sourceNode.id === node.id) {
+        const state = rightConnectState;
+        rightConnectState = null;
+        elConnectPreview.classList.add('hidden');
+        if (state.hoverTargetId) {
+          elNodesLayer
+            .querySelector(`[data-node-g="${CSS.escape(state.hoverTargetId)}"]`)
+            ?.classList.remove('connect-target');
+        }
+        if (!state.dragging) {
+          openRadialWheel(node, ev.clientX, ev.clientY);
+        } else if (state.hoverTargetId) {
+          void handleConnectNodes(node.id, state.hoverTargetId, ev.clientX, ev.clientY);
+        }
+        return;
+      }
+
+      if (!dragNodeState || dragNodeState.leadNode.id !== node.id) return;
       const state = dragNodeState;
       dragNodeState = null;
-      g.classList.remove('dragging');
+      for (const item of state.items) {
+        item.groupEl?.classList.remove('dragging');
+      }
       if (state.moved) {
-        void persistNodeMove(node);
+        void persistNodesMove(state.items.map((it) => it.node));
       } else {
         const pt = stageLocalCoords(ev.clientX, ev.clientY);
         spawnRipple(pt.x, pt.y, style.dot, 44);
-        selectNode(node.id);
+        if (state.shiftKey) {
+          toggleNodeInSelection(node.id);
+        } else {
+          selectNode(node.id);
+        }
       }
     });
 
@@ -1038,6 +1281,8 @@ function renderGraph(): void {
 }
 
 function selectNode(nodeId: string | null): void {
+  selectedNodeIds.clear();
+  if (nodeId) selectedNodeIds.add(nodeId);
   selectedNodeId = nodeId;
   pendingDeleteConfirm = null;
   elPanelNoteEditor.classList.add('hidden');
@@ -1045,8 +1290,40 @@ function selectNode(nodeId: string | null): void {
   renderGraph();
 }
 
+function toggleNodeInSelection(nodeId: string): void {
+  if (selectedNodeIds.has(nodeId)) {
+    selectedNodeIds.delete(nodeId);
+  } else {
+    selectedNodeIds.add(nodeId);
+  }
+  selectedNodeId = selectedNodeIds.size === 1 ? [...selectedNodeIds][0] : null;
+  renderGraph();
+}
+
+function renderMultiBar(): void {
+  if (!currentGraph || selectedNodeIds.size < 2) {
+    elMultiBar.classList.add('hidden');
+    return;
+  }
+  elMultiBar.classList.remove('hidden');
+  elMultiCount.textContent = `已选 ${selectedNodeIds.size} 个节点`;
+
+  elMultiColors.innerHTML = '';
+  const presets: StatusPreset[] = ['urgent', 'active', 'done', 'frozen', 'root', 'default'];
+  for (const preset of presets) {
+    const dot = document.createElement('button');
+    dot.type = 'button';
+    dot.className = 'pg-multi-color-dot';
+    dot.style.background = STATUS_META[preset].dot;
+    dot.title = `全部标为「${STATUS_META[preset].label}」`;
+    dot.onclick = () => void handleBatchStatus(preset);
+    elMultiColors.appendChild(dot);
+  }
+}
+
 function renderNodePanel(): void {
-  if (!currentGraph || !selectedNodeId) {
+  renderMultiBar();
+  if (!currentGraph || !selectedNodeId || selectedNodeIds.size !== 1) {
     elNodePanel.classList.add('hidden');
     return;
   }
@@ -1294,6 +1571,7 @@ function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldF
 
     if (payload.highlightNodeId) {
       selectedNodeId = payload.highlightNodeId;
+      selectedNodeIds = new Set([payload.highlightNodeId]);
     }
     renderGraph();
 
@@ -1345,21 +1623,195 @@ async function handleStatusChange(node: GraphNode, nextStatus: StatusPreset): Pr
   }
 }
 
-async function persistNodeMove(node: GraphNode): Promise<void> {
-  if (!currentGraph || isBusy) return;
+async function persistNodesMove(nodes: GraphNode[]): Promise<void> {
+  if (!currentGraph || isBusy || nodes.length === 0) return;
   isBusy = true;
   try {
-    const { data, errorText } = await callTool('app_move_node', {
+    if (nodes.length === 1) {
+      const n = nodes[0];
+      const { data, errorText } = await callTool('app_move_node', {
+        prg_path: currentGraph.filePath,
+        node_id: n.id,
+        x: n.x,
+        y: n.y,
+      });
+      if (errorText) showToast(errorText, 3000);
+      else if (data) {
+        applyPayload(data, false);
+        showToast('节点位置已保存', 1300);
+      }
+    } else {
+      const { data, errorText } = await callTool('app_batch_update_nodes', {
+        prg_path: currentGraph.filePath,
+        positions: nodes.map((n) => ({ id: n.id, x: n.x, y: n.y })),
+      });
+      if (errorText) showToast(errorText, 3000);
+      else if (data) {
+        applyPayload(data, false);
+        showToast(`已保存 ${nodes.length} 个节点的新位置`, 1500);
+      }
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleBatchStatus(status: StatusPreset): Promise<void> {
+  if (!currentGraph || selectedNodeIds.size === 0 || isBusy) return;
+  const ids = [...selectedNodeIds];
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_batch_update_nodes', {
       prg_path: currentGraph.filePath,
-      node_id: node.id,
-      x: node.x,
-      y: node.y,
+      node_ids: ids,
+      status,
     });
     if (errorText) {
       showToast(errorText, 3000);
     } else if (data) {
+      for (const id of ids.slice(0, 6)) triggerNodePop(id, STATUS_META[status].dot);
       applyPayload(data, false);
-      showToast('节点位置已保存', 1300);
+      showToast(`已将 ${ids.length} 个节点批量改为「${STATUS_META[status].label}」`);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleBatchDelete(): Promise<void> {
+  if (!currentGraph || selectedNodeIds.size === 0 || isBusy) return;
+  const ids = [...selectedNodeIds];
+  if (ids.length >= currentGraph.nodeCount) {
+    for (const id of ids) triggerNodeShake(id);
+    shakeElement(elMultiBar);
+    showToast('不能删光所有节点，至少保留 1 个节点！', 2600);
+    return;
+  }
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_batch_delete_nodes', {
+      prg_path: currentGraph.filePath,
+      node_ids: ids,
+    });
+    if (errorText) {
+      for (const id of ids) triggerNodeShake(id);
+      shakeElement(elMultiBar);
+      showToast(errorText.replace(/^Error in app_batch_delete_nodes:\s*/i, ''), 3000);
+    } else if (data) {
+      selectedNodeIds.clear();
+      selectedNodeId = null;
+      applyPayload(data, false);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleBatchAttachContext(): Promise<void> {
+  if (!currentGraph || selectedNodeIds.size === 0 || !canUpdateModelContext) return;
+  const nodes = currentGraph.nodes.filter((n) => selectedNodeIds.has(n.id));
+  if (nodes.length === 0) return;
+  const text = [
+    `[Project Graph 批量节点上下文 (${nodes.length} 个节点)]`,
+    `文件：${currentGraph.filePath}`,
+    '',
+    ...nodes.map((n, i) => `${i + 1}. ${n.path.join(' > ')} [${n.status}]${n.detailsText ? `\n   备注：${n.detailsText}` : ''}`),
+  ].join('\n');
+  try {
+    await app.updateModelContext({
+      content: [
+        {
+          type: 'text',
+          text,
+          _meta: {
+            'com.google.antigravity/ui': {
+              label: `图谱选区 (${nodes.length} 节点)`,
+            },
+          },
+        } as unknown as { type: 'text'; text: string },
+      ],
+    });
+    elAttachedLabel.textContent = `📎 已附到对话：${nodes.length} 个选中节点`;
+    elAttachedBanner.classList.remove('hidden');
+    showToast(`已将 ${nodes.length} 个节点打包挂载为对话上下文`);
+  } catch (err) {
+    showToast(`挂载失败: ${err instanceof Error ? err.message : String(err)}`, 3000);
+  }
+}
+
+async function handleBatchAdvance(): Promise<void> {
+  if (!currentGraph || selectedNodeIds.size === 0 || !canMessage) return;
+  const nodes = currentGraph.nodes.filter((n) => selectedNodeIds.has(n.id));
+  if (nodes.length === 0) return;
+  const list = nodes
+    .map((n, i) => `${i + 1}. 「${n.text}」[${n.status}]（路径：${n.path.join(' > ')}）`)
+    .join('\n');
+  const prompt = [
+    `请帮我统一梳理并推进 Project Graph（${currentGraph.filePath}）中我框选的这 ${nodes.length} 个节点：`,
+    '',
+    list,
+    '',
+    `请先给出合理的推进优先级，再直接动手推进第一项；完成后调用 update_node_status 同步更新状态。`,
+  ].join('\n');
+  try {
+    await app.sendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: prompt }],
+    } as unknown as Parameters<App['sendMessage']>[0]);
+    for (const n of nodes) workingNodeIds.add(n.id);
+    renderGraph();
+    showToast(`已向主窗口发送 ${nodes.length} 个节点的批量推进指令`);
+  } catch (err) {
+    showToast(`发送失败: ${err instanceof Error ? err.message : String(err)}`, 3000);
+  }
+}
+
+async function handleConnectNodes(
+  sourceId: string,
+  targetId: string,
+  clientX: number,
+  clientY: number,
+): Promise<void> {
+  if (!currentGraph || isBusy) return;
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_add_edge', {
+      prg_path: currentGraph.filePath,
+      source_id: sourceId,
+      target_id: targetId,
+    });
+    if (errorText) {
+      triggerNodeShake(targetId);
+      showToast(errorText.replace(/^Error in app_add_edge:\s*/i, ''), 2400);
+    } else if (data) {
+      const pt = stageLocalCoords(clientX, clientY);
+      spawnBurst(pt.x, pt.y, '#38bdf8', 12);
+      applyPayload(data, false);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleDeleteEdges(
+  edgeIds: string[],
+  cutPoints: { x: number; y: number }[],
+): Promise<void> {
+  if (!currentGraph || edgeIds.length === 0 || isBusy) return;
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_delete_edges', {
+      prg_path: currentGraph.filePath,
+      edge_ids: edgeIds,
+    });
+    if (errorText) {
+      showToast(errorText, 2800);
+    } else if (data) {
+      for (const pt of cutPoints.slice(0, 8)) {
+        spawnBurst(pt.x, pt.y, '#f43f5e', 12);
+        spawnRipple(pt.x, pt.y, '#f43f5e', 42);
+      }
+      applyPayload(data, false);
     }
   } finally {
     isBusy = false;
@@ -1798,7 +2250,15 @@ elBtnClearContext.addEventListener('click', () => void handleClearContext());
 elBtnAdvanceNode.addEventListener('click', () => void handleAdvanceNode(false));
 elBtnAdvanceNew.addEventListener('click', () => void handleAdvanceNode(true));
 
-// Stage Mouse / Pointer Interactions (Left / Middle / Right distinct tactile FX!)
+elBtnMultiAttach.addEventListener('click', () => void handleBatchAttachContext());
+elBtnMultiAdvance.addEventListener('click', () => void handleBatchAdvance());
+elBtnMultiDelete.addEventListener('click', () => void handleBatchDelete());
+elBtnMultiClear.addEventListener('click', () => selectNode(null));
+
+// Stage Mouse / Pointer Interactions:
+// - Middle button (1) or Space+Left: ALWAYS pan canvas with inertia (works even on top of nodes!)
+// - Left button (0) on empty canvas: Marquee Box Selection!
+// - Right button (2) on empty canvas: Blade Cut edges!
 elStageWrap.addEventListener(
   'wheel',
   (ev) => {
@@ -1819,7 +2279,7 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
   if (
     target &&
     target.closest(
-      '.pg-node-g, .pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename',
+      '.pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename, .pg-multi-bar',
     )
   ) {
     return;
@@ -1832,21 +2292,9 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
 
   const pt = stageLocalCoords(ev.clientX, ev.clientY);
 
-  // Right-button drag on empty canvas -> Project Graph luminous trail
-  if (ev.button === 2) {
-    isRightSweeping = true;
-    elStageWrap.setPointerCapture(ev.pointerId);
-    if (fxMode === 'rich') {
-      fxTrail.push({ x: pt.x, y: pt.y, alpha: 0.9 });
-      spawnRipple(pt.x, pt.y, '#818cf8', 28);
-      scheduleFxLoop();
-    }
-    return;
-  }
-
-  // Left (0) or Middle (1) pan
-  if (ev.button === 0 || ev.button === 1) {
-    if (ev.button === 1) ev.preventDefault();
+  // 1. Middle button (1) OR Space+Left: ALWAYS pan canvas regardless of whether over a node!
+  if (ev.button === 1 || (ev.button === 0 && spacePressed)) {
+    ev.preventDefault();
     isPanning = true;
     panButton = ev.button;
     elStageWrap.classList.add('panning');
@@ -1861,21 +2309,134 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
       spawnRipple(pt.x, pt.y, '#38bdf8', 36);
       scheduleFxLoop();
     }
+    return;
   }
-});
 
-elStageWrap.addEventListener('pointermove', (ev) => {
-  if (isRightSweeping) {
+  // Node handles its own left-drag / right-click / right-connect
+  if (target && target.closest('.pg-node-g')) {
+    return;
+  }
+
+  // 2. Right button (2) on empty canvas -> Blade Cut!
+  if (ev.button === 2) {
+    bladeState = { lastX: pt.x, lastY: pt.y, hitEdgeIds: new Set(), hitPoints: [] };
+    elStageWrap.classList.add('blade-cutting');
+    elStageWrap.setPointerCapture(ev.pointerId);
     if (fxMode === 'rich') {
-      const pt = stageLocalCoords(ev.clientX, ev.clientY);
-      fxTrail.push({ x: pt.x, y: pt.y, alpha: 0.92 });
-      if (fxTrail.length > 34) fxTrail.shift();
+      fxTrail.push({ x: pt.x, y: pt.y, alpha: 0.92, cutting: false });
+      spawnRipple(pt.x, pt.y, '#818cf8', 26);
       scheduleFxLoop();
     }
     return;
   }
-  if (!isPanning) return;
 
+  // 3. Left button (0) on empty canvas -> Luminous Marquee Box Selection!
+  if (ev.button === 0) {
+    marqueeState = {
+      startX: pt.x,
+      startY: pt.y,
+      curX: pt.x,
+      curY: pt.y,
+      active: false,
+      shiftKey: ev.shiftKey,
+      baseSelection: ev.shiftKey ? new Set(selectedNodeIds) : new Set(),
+    };
+    elStageWrap.setPointerCapture(ev.pointerId);
+  }
+});
+
+elStageWrap.addEventListener('pointermove', (ev) => {
+  // Blade Cut sweep
+  if (bladeState) {
+    const pt = stageLocalCoords(ev.clientX, ev.clientY);
+    const wA = stageToWorldCoords(bladeState.lastX, bladeState.lastY);
+    const wB = stageToWorldCoords(pt.x, pt.y);
+
+    let hitThisStep = false;
+    for (const geom of renderedEdgeGeoms) {
+      if (bladeState.hitEdgeIds.has(geom.edgeId)) continue;
+      for (let i = 1; i < geom.pts.length; i++) {
+        const hit = segmentsIntersect(
+          wA.x,
+          wA.y,
+          wB.x,
+          wB.y,
+          geom.pts[i - 1].x,
+          geom.pts[i - 1].y,
+          geom.pts[i].x,
+          geom.pts[i].y,
+        );
+        if (hit) {
+          bladeState.hitEdgeIds.add(geom.edgeId);
+          geom.el.classList.add('cutting');
+          const sHit = worldToStageCoords(hit.x, hit.y);
+          bladeState.hitPoints.push(sHit);
+          spawnBurst(sHit.x, sHit.y, '#f43f5e', 7);
+          hitThisStep = true;
+          break;
+        }
+      }
+    }
+
+    bladeState.lastX = pt.x;
+    bladeState.lastY = pt.y;
+    if (fxMode === 'rich') {
+      fxTrail.push({
+        x: pt.x,
+        y: pt.y,
+        alpha: 0.95,
+        cutting: hitThisStep || bladeState.hitEdgeIds.size > 0,
+      });
+      if (fxTrail.length > 36) fxTrail.shift();
+      scheduleFxLoop();
+    }
+    return;
+  }
+
+  // Marquee Box Selection
+  if (marqueeState) {
+    const pt = stageLocalCoords(ev.clientX, ev.clientY);
+    marqueeState.curX = pt.x;
+    marqueeState.curY = pt.y;
+    if (!marqueeState.active && Math.hypot(pt.x - marqueeState.startX, pt.y - marqueeState.startY) >= 5) {
+      marqueeState.active = true;
+      elMarqueeBox.classList.remove('hidden');
+    }
+    if (marqueeState.active) {
+      const left = Math.min(marqueeState.startX, marqueeState.curX);
+      const top = Math.min(marqueeState.startY, marqueeState.curY);
+      const width = Math.abs(marqueeState.curX - marqueeState.startX);
+      const height = Math.abs(marqueeState.curY - marqueeState.startY);
+      elMarqueeBox.style.left = `${left}px`;
+      elMarqueeBox.style.top = `${top}px`;
+      elMarqueeBox.style.width = `${width}px`;
+      elMarqueeBox.style.height = `${height}px`;
+
+      // Live highlight nodes intersecting marquee rectangle
+      if (currentGraph) {
+        const w1 = stageToWorldCoords(left, top);
+        const w2 = stageToWorldCoords(left + width, top + height);
+        const hiddenIds = computeHiddenByCollapse();
+        const nextSel = new Set(marqueeState.baseSelection);
+        for (const n of currentGraph.nodes) {
+          if (hiddenIds.has(n.id)) continue;
+          const overlaps =
+            n.x <= w2.x && n.x + n.width >= w1.x && n.y <= w2.y && n.y + n.height >= w1.y;
+          if (overlaps) nextSel.add(n.id);
+        }
+        selectedNodeIds = nextSel;
+        selectedNodeId = nextSel.size === 1 ? [...nextSel][0] : null;
+        elNodesLayer.querySelectorAll('.pg-node-g').forEach((nodeEl) => {
+          const id = nodeEl.getAttribute('data-node-g');
+          if (id) nodeEl.classList.toggle('selected', selectedNodeIds.has(id));
+        });
+      }
+    }
+    return;
+  }
+
+  // Middle / Space Pan
+  if (!isPanning) return;
   const now = performance.now();
   const dt = Math.max(8, now - panVelocity.lastT);
   const dx = ev.clientX - panVelocity.lastX;
@@ -1892,25 +2453,42 @@ elStageWrap.addEventListener('pointermove', (ev) => {
 });
 
 elStageWrap.addEventListener('pointerup', (ev) => {
-  if (isRightSweeping) {
-    isRightSweeping = false;
+  if (bladeState) {
+    const state = bladeState;
+    bladeState = null;
+    elStageWrap.classList.remove('blade-cutting');
+    if (state.hitEdgeIds.size > 0) {
+      void handleDeleteEdges([...state.hitEdgeIds], state.hitPoints);
+    }
     return;
   }
+
+  if (marqueeState) {
+    const state = marqueeState;
+    marqueeState = null;
+    elMarqueeBox.classList.add('hidden');
+    if (!state.active) {
+      const pt = stageLocalCoords(ev.clientX, ev.clientY);
+      spawnRipple(pt.x, pt.y, 'rgba(148, 163, 184, 0.7)', 28);
+      if (!state.shiftKey) selectNode(null);
+    } else {
+      renderGraph();
+      if (selectedNodeIds.size > 1) {
+        showToast(`已框选 ${selectedNodeIds.size} 个节点，可一起拖动、批量改色或附到对话`, 2200);
+      }
+    }
+    return;
+  }
+
   if (!isPanning) return;
   const moved = Math.hypot(ev.clientX - panStart.x, ev.clientY - panStart.y);
   isPanning = false;
   fxAnchor.active = false;
   elStageWrap.classList.remove('panning');
 
-  if (moved < 4) {
-    if (panButton === 0) {
-      const pt = stageLocalCoords(ev.clientX, ev.clientY);
-      spawnRipple(pt.x, pt.y, 'rgba(148, 163, 184, 0.7)', 28);
-      selectNode(null);
-    } else if (panButton === 1) {
-      fitToView();
-    }
-  } else {
+  if (moved < 4 && panButton === 1) {
+    fitToView();
+  } else if (moved >= 4) {
     startInertia();
   }
 });
@@ -1947,14 +2525,29 @@ window.addEventListener('keydown', (ev) => {
 
   if (inInput) return;
 
-  if (ev.key === '/') {
+  if (ev.code === 'Space' && !spacePressed) {
+    ev.preventDefault();
+    spacePressed = true;
+    elStageWrap.classList.add('space-pan');
+  } else if (ev.key === '/') {
     ev.preventDefault();
     elSearchInput.focus();
   } else if (ev.key === 'f' || ev.key === 'F' || ev.key === '0') {
     fitToView();
-  } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedNodeId) {
+  } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedNodeIds.size > 0) {
     ev.preventDefault();
-    void handleDeleteSelectedNode();
+    if (selectedNodeIds.size > 1) {
+      void handleBatchDelete();
+    } else {
+      void handleDeleteSelectedNode();
+    }
+  }
+});
+
+window.addEventListener('keyup', (ev) => {
+  if (ev.code === 'Space') {
+    spacePressed = false;
+    elStageWrap.classList.remove('space-pan');
   }
 });
 

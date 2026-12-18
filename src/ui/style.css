@@ -434,11 +434,19 @@ body {
   flex: 1;
   overflow: hidden;
   user-select: none;
-  cursor: grab;
+  cursor: default;
 }
 
 .pg-stage-wrap.panning {
   cursor: grabbing;
+}
+
+.pg-stage-wrap.space-pan {
+  cursor: grab;
+}
+
+.pg-stage-wrap.blade-cutting {
+  cursor: crosshair;
 }
 
 .pg-svg {
@@ -489,6 +497,90 @@ body {
   stroke-width: 3;
   stroke-dasharray: 10 8;
   animation: pg-edge-dash 0.75s linear infinite;
+}
+
+.pg-edge.cutting {
+  stroke: #f43f5e !important;
+  stroke-width: 4 !important;
+  stroke-dasharray: 6 4;
+  filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.85));
+}
+
+.pg-connect-preview {
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 3;
+  stroke-dasharray: 7 5;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.7));
+}
+
+.pg-node-g.connect-target .pg-node-rect {
+  stroke: #38bdf8 !important;
+  stroke-width: 4 !important;
+  filter: drop-shadow(0 0 14px rgba(56, 189, 248, 0.8));
+}
+
+/* Marquee Selection Box */
+.pg-marquee-box {
+  position: absolute;
+  border: 1.5px solid #818cf8;
+  background: rgba(99, 102, 241, 0.14);
+  border-radius: 6px;
+  pointer-events: none;
+  z-index: 16;
+  box-shadow: 0 0 18px rgba(99, 102, 241, 0.25);
+}
+
+/* Multi-Select Floating Bar */
+.pg-multi-bar {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--ring-primary);
+  box-shadow: var(--panel-shadow);
+  z-index: 35;
+  max-width: calc(100% - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.pg-multi-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+
+.pg-multi-colors {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 6px;
+  border-left: 1px solid var(--border-primary);
+  border-right: 1px solid var(--border-primary);
+}
+
+.pg-multi-color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s;
+}
+
+.pg-multi-color-dot:hover {
+  transform: scale(1.25);
 }
 
 .pg-root[data-fx="lite"] .pg-edge.working-flow {

@@ -121,6 +121,56 @@ try {
   assert.ok(!appUpd.isError, 'app_update_node failed');
   console.log(`[e2e] app_update_node OK`);
 
+  // 7. Test app_move_node (V0.2 drag coordinate persistence)
+  const moveRes = await client.callTool({
+    name: 'app_move_node',
+    arguments: {
+      prg_path: testPrg,
+      node_id: created.id,
+      x: 420.5,
+      y: -128.25,
+    },
+  });
+  assert.ok(!moveRes.isError, 'app_move_node failed');
+  const movedNode = moveRes.structuredContent.graph.nodes.find((n) => n.id === created.id);
+  assert.equal(movedNode.x, 420.5);
+  assert.equal(movedNode.y, -128.25);
+  console.log(`[e2e] app_move_node OK`);
+
+  // 8. Test app_delete_node + app_undo
+  const delRes = await client.callTool({
+    name: 'app_delete_node',
+    arguments: {
+      prg_path: testPrg,
+      node_id: created.id,
+    },
+  });
+  assert.ok(!delRes.isError, 'app_delete_node failed');
+  assert.equal(delRes.structuredContent.graph.nodeCount, openStruct.graph.nodeCount);
+  const undoRes = await client.callTool({
+    name: 'app_undo',
+    arguments: { prg_path: testPrg },
+  });
+  assert.ok(!undoRes.isError, 'app_undo failed');
+  assert.equal(undoRes.structuredContent.graph.nodeCount, openStruct.graph.nodeCount + 1);
+  console.log(`[e2e] app_delete_node + app_undo OK`);
+
+  // 9. Test app_create_graph + last-node protection
+  const freshPrg = path.join(tmpDir, 'fresh_created.prg');
+  const createRes = await client.callTool({
+    name: 'app_create_graph',
+    arguments: { prg_path: freshPrg, root_text: '独立新建图谱' },
+  });
+  assert.ok(!createRes.isError, 'app_create_graph failed');
+  const freshNodes = createRes.structuredContent.graph.nodes;
+  assert.ok(freshNodes.length >= 4, 'Expected starter template nodes');
+  const protectRes = await client.callTool({
+    name: 'app_delete_node',
+    arguments: { prg_path: freshPrg, node_id: freshNodes[0].id, delete_subtree: true },
+  });
+  assert.ok(protectRes.isError, 'Deleting all nodes should be blocked (PROTECTED_LAST_NODE)');
+  console.log(`[e2e] app_create_graph + last-node protection OK`);
+
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);
 } finally {

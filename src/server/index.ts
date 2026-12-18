@@ -13,8 +13,12 @@ import {
 import {
   addChildNodeInPrg,
   autoLayoutPrg,
+  createNewPrg,
+  deleteNodeInPrg,
   loadGraphDocument,
+  moveNodeInPrg,
   summarizeGraphForModel,
+  undoPrgFromBackup,
   updateNodeInPrg,
   type GraphDocument,
   type StatusPreset,
@@ -219,7 +223,7 @@ function assertStatus(status: unknown): StatusPreset {
 const server = new Server(
   {
     name: 'project-graph-pane',
-    version: '0.1.0',
+    version: '0.2.0',
   },
   {
     capabilities: {
@@ -465,6 +469,76 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           },
         },
       },
+      {
+        name: 'app_move_node',
+        description: 'App-only: persist dragged node coordinates back into the .prg file.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_id: { type: 'string' },
+            x: { type: 'number' },
+            y: { type: 'number' },
+          },
+          required: ['prg_path', 'node_id', 'x', 'y'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_delete_node',
+        description: 'App-only: delete a node (and optionally its subtree) from the .prg file.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_id: { type: 'string' },
+            delete_subtree: { type: 'boolean' },
+          },
+          required: ['prg_path', 'node_id'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_undo',
+        description: 'App-only: undo/redo the last mutation by swapping with the .bak backup.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+          },
+          required: ['prg_path'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_create_graph',
+        description: 'App-only: create a brand-new .prg v2.2.0 file without needing Project Graph desktop.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            root_text: { type: 'string' },
+          },
+          required: ['prg_path'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
     ],
   };
 });
@@ -654,6 +728,70 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       return {
         content: [{ type: 'text', text: 'changed' }],
         structuredContent: { changed: true, ...buildGraphStructuredPayload(doc, undefined, true) },
+      };
+    }
+
+    if (name === 'app_move_node') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeId = String(args.node_id ?? '').trim();
+      const x = Number(args.x);
+      const y = Number(args.y);
+      if (!nodeId || !Number.isFinite(x) || !Number.isFinite(y)) {
+        throw new Error('node_id, x, and y are required.');
+      }
+      const { doc, movedNode } = moveNodeInPrg(prgPath, nodeId, x, y);
+      return {
+        content: [{ type: 'text', text: `Moved node ${movedNode.id}` }],
+        structuredContent: buildGraphStructuredPayload(doc, undefined, true),
+      };
+    }
+
+    if (name === 'app_delete_node') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeId = String(args.node_id ?? '').trim();
+      if (!nodeId) throw new Error('node_id is required.');
+      const deleteSubtree = Boolean(args.delete_subtree);
+      const { doc, deletedCount, deletedText } = deleteNodeInPrg(prgPath, nodeId, deleteSubtree);
+      return {
+        content: [{ type: 'text', text: `Deleted ${deletedCount} node(s): ${deletedText}` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: `已删除「${deletedText}」${deletedCount > 1 ? `及 ${deletedCount - 1} 个子节点` : ''}（可点 ↩️ 撤销）` },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_undo') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const doc = undoPrgFromBackup(prgPath);
+      return {
+        content: [{ type: 'text', text: `Restored ${doc.fileName} from backup` }],
+        structuredContent: buildGraphStructuredPayload(doc, { toast: '已撤销上一步更改（再点一次可重做）' }, true),
+      };
+    }
+
+    if (name === 'app_create_graph') {
+      const rawPath = typeof args.prg_path === 'string' ? args.prg_path.trim() : '';
+      if (!rawPath) throw new Error('prg_path is required.');
+      const finalPath = rawPath.toLowerCase().endsWith('.prg') ? rawPath : `${rawPath}.prg`;
+      const resolved = path.resolve(finalPath);
+      const rootText =
+        typeof args.root_text === 'string' && args.root_text.trim()
+          ? args.root_text.trim()
+          : path.basename(resolved, '.prg');
+      const doc = createNewPrg(resolved, rootText);
+      rememberPrgPath(resolved);
+      return {
+        content: [{ type: 'text', text: `Created new graph at ${resolved}` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { toast: `已创建新图谱「${doc.fileName}」` },
+          true,
+        ),
       };
     }
 

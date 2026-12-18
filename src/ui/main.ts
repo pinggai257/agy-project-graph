@@ -3,10 +3,12 @@ import {
   applyDocumentTheme,
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
+import { z } from 'zod';
 
 type StatusPreset = 'urgent' | 'active' | 'done' | 'frozen' | 'root' | 'default';
 type NodeStatus = StatusPreset | 'custom';
 type RgbaTuple = [number, number, number, number];
+type FxMode = 'rich' | 'lite';
 
 interface GraphNode {
   id: string;
@@ -63,40 +65,59 @@ interface ToolStructuredPayload {
   changed?: boolean;
 }
 
-const STATUS_META: Record<StatusPreset, { label: string; rgb: string; dot: string }> = {
-  urgent: { label: '紧急', rgb: 'rgb(145, 36, 44)', dot: '#ef4444' },
-  active: { label: '推进中', rgb: 'rgb(140, 88, 22)', dot: '#f59e0b' },
-  done: { label: '已完成', rgb: 'rgb(28, 102, 68)', dot: '#10b981' },
-  frozen: { label: '冻结', rgb: 'rgb(48, 60, 86)', dot: '#64748b' },
-  root: { label: '主题', rgb: 'rgb(74, 48, 118)', dot: '#8b5cf6' },
-  default: { label: '默认', rgb: 'transparent', dot: '#94a3b8' },
+const STATUS_META: Record<StatusPreset, { label: string; short: string; rgb: string; dot: string }> = {
+  urgent: { label: '紧急', short: '紧急', rgb: 'rgb(145, 36, 44)', dot: '#ef4444' },
+  active: { label: '推进中', short: '推进', rgb: 'rgb(140, 88, 22)', dot: '#f59e0b' },
+  done: { label: '已完成', short: '完成', rgb: 'rgb(28, 102, 68)', dot: '#10b981' },
+  frozen: { label: '冻结', short: '冻结', rgb: 'rgb(48, 60, 86)', dot: '#64748b' },
+  root: { label: '主题', short: '主题', rgb: 'rgb(74, 48, 118)', dot: '#8b5cf6' },
+  default: { label: '默认', short: '默认', rgb: 'rgb(55, 65, 81)', dot: '#94a3b8' },
 };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // DOM refs
+const elRoot = document.getElementById('app') as HTMLDivElement;
 const elFilePickerBtn = document.getElementById('file-picker-btn') as HTMLButtonElement;
 const elFileName = document.getElementById('file-name') as HTMLSpanElement;
 const elFileStats = document.getElementById('file-stats') as HTMLSpanElement;
 const elSearchInput = document.getElementById('search-input') as HTMLInputElement;
 const elSearchCount = document.getElementById('search-count') as HTMLSpanElement;
+const elBtnFxMode = document.getElementById('btn-fx-mode') as HTMLButtonElement;
+const elFxModeIcon = document.getElementById('fx-mode-icon') as HTMLSpanElement;
+const elFxModeLabel = document.getElementById('fx-mode-label') as HTMLSpanElement;
+const elBtnUndo = document.getElementById('btn-undo') as HTMLButtonElement;
 const elBtnFit = document.getElementById('btn-fit') as HTMLButtonElement;
 const elBtnLayout = document.getElementById('btn-layout') as HTMLButtonElement;
 const elBtnRefresh = document.getElementById('btn-refresh') as HTMLButtonElement;
+
+const elProgressStrip = document.getElementById('progress-strip') as HTMLDivElement;
+const elProgressDone = document.getElementById('progress-done') as HTMLDivElement;
+const elProgressActive = document.getElementById('progress-active') as HTMLDivElement;
+const elProgressUrgent = document.getElementById('progress-urgent') as HTMLDivElement;
+const elProgressPct = document.getElementById('progress-pct') as HTMLSpanElement;
 const elStatusBar = document.getElementById('status-bar') as HTMLDivElement;
 
 const elFilePopover = document.getElementById('file-popover') as HTMLDivElement;
 const elOpenPathForm = document.getElementById('open-path-form') as HTMLFormElement;
 const elOpenPathInput = document.getElementById('open-path-input') as HTMLInputElement;
+const elCreatePrgForm = document.getElementById('create-prg-form') as HTMLFormElement;
+const elCreatePathInput = document.getElementById('create-path-input') as HTMLInputElement;
+const elCreateRootInput = document.getElementById('create-root-input') as HTMLInputElement;
 const elRecentFilesSection = document.getElementById('recent-files-section') as HTMLDivElement;
 const elRecentFilesList = document.getElementById('recent-files-list') as HTMLDivElement;
 
 const elStageWrap = document.getElementById('stage-wrap') as HTMLElement;
-const elSvg = document.getElementById('canvas-svg') as unknown as SVGSVGElement;
 const elViewport = document.getElementById('viewport') as unknown as SVGGElement;
 const elEdgesLayer = document.getElementById('edges-layer') as unknown as SVGGElement;
 const elNodesLayer = document.getElementById('nodes-layer') as unknown as SVGGElement;
 const elGridPattern = document.getElementById('pg-grid-pattern') as unknown as SVGPatternElement;
+const elFxCanvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
+
+const elRadialWheel = document.getElementById('radial-wheel') as HTMLDivElement;
+const elRadialCenterLabel = document.getElementById('radial-center-label') as HTMLDivElement;
+const elInlineRenameForm = document.getElementById('inline-rename-form') as HTMLFormElement;
+const elInlineRenameInput = document.getElementById('inline-rename-input') as HTMLInputElement;
 
 const elEmptyState = document.getElementById('empty-state') as HTMLDivElement;
 const elEmptyTitle = document.getElementById('empty-title') as HTMLHeadingElement;
@@ -115,9 +136,13 @@ const elBtnClearContext = document.getElementById('btn-clear-context') as HTMLBu
 
 const elNodePanel = document.getElementById('node-panel') as HTMLElement;
 const elPanelBreadcrumb = document.getElementById('panel-breadcrumb') as HTMLDivElement;
+const elBtnFoldSubtree = document.getElementById('btn-fold-subtree') as HTMLButtonElement;
+const elBtnDeleteNode = document.getElementById('btn-delete-node') as HTMLButtonElement;
 const elPanelClose = document.getElementById('panel-close') as HTMLButtonElement;
 const elPanelStatusBadge = document.getElementById('panel-status-badge') as HTMLSpanElement;
 const elPanelNodeTitle = document.getElementById('panel-node-title') as HTMLHeadingElement;
+const elBtnOpenLinkedFile = document.getElementById('btn-open-linked-file') as HTMLButtonElement;
+const elLinkedFileName = document.getElementById('linked-file-name') as HTMLElement;
 const elStatusPills = document.getElementById('status-pills') as HTMLDivElement;
 const elBtnToggleEditNote = document.getElementById('btn-toggle-edit-note') as HTMLButtonElement;
 const elPanelNoteView = document.getElementById('panel-note-view') as HTMLDivElement;
@@ -131,30 +156,322 @@ const elAgentActions = document.getElementById('agent-actions') as HTMLDivElemen
 const elBtnAttachCtx = document.getElementById('btn-attach-ctx') as HTMLButtonElement;
 const elBtnAdvanceNode = document.getElementById('btn-advance-node') as HTMLButtonElement;
 const elBtnAdvanceNew = document.getElementById('btn-advance-new') as HTMLButtonElement;
-
 const elToast = document.getElementById('toast') as HTMLDivElement;
 
 // App state
+const prefersReducedMotion =
+  typeof window !== 'undefined' &&
+  window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+let fxMode: FxMode = prefersReducedMotion ? 'lite' : 'rich';
+
 let currentGraph: GraphDocument | null = null;
 let discoveredFiles: DiscoveredFile[] = [];
 let selectedNodeId: string | null = null;
 let searchQuery = '';
 let statusFilter: NodeStatus | null = null;
+let collapsedNodeIds = new Set<string>();
+let workingNodeIds = new Set<string>();
 let hasFittedOnce = false;
 let isBusy = false;
 let pollInFlight = false;
 let toastTimer: number | undefined;
+let pendingDeleteConfirm: { nodeId: string; until: number } | null = null;
+let inlineRenameNodeId: string | null = null;
+let radialNodeId: string | null = null;
+let lastPopNodeId: string | null = null;
+let lastShakeNodeId: string | null = null;
 
 // Host capabilities
 let canMessage = false;
 let canUpdateModelContext = false;
 let canCallServerTools = true;
 
-// Pan & Zoom state
+// Pan, Zoom & Inertia
 const cam = { x: 0, y: 0, scale: 1 };
 let isPanning = false;
+let panButton = 0;
 let panStart = { x: 0, y: 0, camX: 0, camY: 0 };
+let panVelocity = { vx: 0, vy: 0, lastX: 0, lastY: 0, lastT: 0 };
+let inertiaRaf: number | null = null;
 
+// Node Dragging State
+let dragNodeState: {
+  node: GraphNode;
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  origX: number;
+  origY: number;
+  moved: boolean;
+  groupEl: SVGGElement;
+} | null = null;
+
+// Right-mouse empty-canvas luminous trail
+let isRightSweeping = false;
+
+// =============================================================================
+// Lightweight On-Demand Tactile FX Engine (0% CPU when idle!)
+// =============================================================================
+interface FxRipple {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  alpha: number;
+  color: string;
+  lineWidth: number;
+}
+interface FxParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  alpha: number;
+  color: string;
+}
+interface FxTrailPoint {
+  x: number;
+  y: number;
+  alpha: number;
+}
+interface FxAnchor {
+  x: number;
+  y: number;
+  active: boolean;
+}
+
+const fxRipples: FxRipple[] = [];
+const fxParticles: FxParticle[] = [];
+const fxTrail: FxTrailPoint[] = [];
+const fxAnchor: FxAnchor = { x: 0, y: 0, active: false };
+let fxRaf: number | null = null;
+
+function resizeFxCanvas(): void {
+  const rect = elStageWrap.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  elFxCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  elFxCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  const ctx = elFxCanvas.getContext('2d');
+  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function scheduleFxLoop(): void {
+  if (fxMode !== 'rich' || fxRaf !== null) return;
+  fxRaf = requestAnimationFrame(tickFx);
+}
+
+function tickFx(): void {
+  fxRaf = null;
+  const ctx = elFxCanvas.getContext('2d');
+  if (!ctx || fxMode !== 'rich') return;
+
+  const rect = elStageWrap.getBoundingClientRect();
+  ctx.clearRect(0, 0, rect.width, rect.height);
+
+  // 1. Ripples (left-click & status-change burst)
+  for (let i = fxRipples.length - 1; i >= 0; i--) {
+    const rp = fxRipples[i];
+    rp.r += (rp.maxR - rp.r) * 0.18 + 0.8;
+    rp.alpha *= 0.89;
+    if (rp.alpha < 0.025 || rp.r >= rp.maxR) {
+      fxRipples.splice(i, 1);
+      continue;
+    }
+    ctx.save();
+    ctx.globalAlpha = rp.alpha;
+    ctx.strokeStyle = rp.color;
+    ctx.lineWidth = rp.lineWidth;
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. Sparks / shatter particles
+  for (let i = fxParticles.length - 1; i >= 0; i--) {
+    const p = fxParticles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vx *= 0.92;
+    p.vy *= 0.92;
+    p.alpha *= 0.9;
+    if (p.alpha < 0.03) {
+      fxParticles.splice(i, 1);
+      continue;
+    }
+    ctx.save();
+    ctx.globalAlpha = p.alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 3. Right-mouse luminous ribbon trail
+  if (fxTrail.length > 1) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < fxTrail.length; i++) {
+      const a = fxTrail[i - 1];
+      const b = fxTrail[i];
+      ctx.strokeStyle = `rgba(129, 140, 248, ${b.alpha.toFixed(3)})`;
+      ctx.lineWidth = Math.max(1.2, b.alpha * 6);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  for (let i = fxTrail.length - 1; i >= 0; i--) {
+    fxTrail[i].alpha -= 0.045;
+    if (fxTrail[i].alpha <= 0) fxTrail.splice(i, 1);
+  }
+
+  // 4. Middle-button pan anchor reticle
+  if (fxAnchor.active) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(fxAnchor.x, fxAnchor.y, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(fxAnchor.x - 6, fxAnchor.y);
+    ctx.lineTo(fxAnchor.x + 6, fxAnchor.y);
+    ctx.moveTo(fxAnchor.x, fxAnchor.y - 6);
+    ctx.lineTo(fxAnchor.x, fxAnchor.y + 6);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (fxRipples.length > 0 || fxParticles.length > 0 || fxTrail.length > 0 || fxAnchor.active) {
+    fxRaf = requestAnimationFrame(tickFx);
+  }
+}
+
+function stageLocalCoords(clientX: number, clientY: number): { x: number; y: number } {
+  const rect = elStageWrap.getBoundingClientRect();
+  return { x: clientX - rect.left, y: clientY - rect.top };
+}
+
+function worldToStageCoords(wx: number, wy: number): { x: number; y: number } {
+  return { x: wx * cam.scale + cam.x, y: wy * cam.scale + cam.y };
+}
+
+function spawnRipple(x: number, y: number, color = '#818cf8', maxR = 46): void {
+  if (fxMode !== 'rich') return;
+  fxRipples.push({ x, y, r: 5, maxR, alpha: 0.85, color, lineWidth: 2.2 });
+  fxRipples.push({ x, y, r: 2, maxR: maxR * 0.62, alpha: 0.55, color, lineWidth: 1.4 });
+  scheduleFxLoop();
+}
+
+function spawnBurst(x: number, y: number, color = '#818cf8', count = 10): void {
+  if (fxMode !== 'rich') return;
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.4;
+    const speed = 1.8 + Math.random() * 3.4;
+    fxParticles.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: 2 + Math.random() * 2.4,
+      alpha: 0.95,
+      color,
+    });
+  }
+  scheduleFxLoop();
+}
+
+function shakeElement(el: HTMLElement | SVGElement | null): void {
+  if (!el) return;
+  el.classList.remove('pg-shake');
+  void (el as HTMLElement).offsetWidth;
+  el.classList.add('pg-shake');
+  window.setTimeout(() => el.classList.remove('pg-shake'), 460);
+}
+
+function triggerNodeShake(nodeId: string): void {
+  lastShakeNodeId = nodeId;
+  const inner = elNodesLayer.querySelector(`[data-node-inner="${CSS.escape(nodeId)}"]`) as SVGElement | null;
+  if (inner) {
+    shakeElement(inner);
+  }
+  const node = currentGraph?.nodes.find((n) => n.id === nodeId);
+  if (node) {
+    const pt = worldToStageCoords(node.x + node.width / 2, node.y + node.height / 2);
+    spawnRipple(pt.x, pt.y, '#ef4444', 60);
+  }
+  window.setTimeout(() => {
+    if (lastShakeNodeId === nodeId) lastShakeNodeId = null;
+  }, 480);
+}
+
+function triggerNodePop(nodeId: string, color = '#818cf8'): void {
+  lastPopNodeId = nodeId;
+  const node = currentGraph?.nodes.find((n) => n.id === nodeId);
+  if (node) {
+    const pt = worldToStageCoords(node.x + node.width / 2, node.y + node.height / 2);
+    spawnRipple(pt.x, pt.y, color, 58);
+    spawnBurst(pt.x, pt.y, color, 8);
+  }
+  window.setTimeout(() => {
+    if (lastPopNodeId === nodeId) lastPopNodeId = null;
+  }, 380);
+}
+
+function setFxMode(mode: FxMode): void {
+  fxMode = mode;
+  elRoot.setAttribute('data-fx', mode);
+  if (mode === 'rich') {
+    elFxModeIcon.textContent = '✨';
+    elFxModeLabel.textContent = '灵动';
+    resizeFxCanvas();
+  } else {
+    elFxModeIcon.textContent = '⚡';
+    elFxModeLabel.textContent = '极简';
+    fxRipples.length = 0;
+    fxParticles.length = 0;
+    fxTrail.length = 0;
+    fxAnchor.active = false;
+    stopInertia();
+  }
+}
+
+function stopInertia(): void {
+  if (inertiaRaf !== null) {
+    cancelAnimationFrame(inertiaRaf);
+    inertiaRaf = null;
+  }
+  panVelocity.vx = 0;
+  panVelocity.vy = 0;
+}
+
+function startInertia(): void {
+  if (fxMode !== 'rich') return;
+  if (Math.hypot(panVelocity.vx, panVelocity.vy) < 0.8) return;
+  const step = () => {
+    panVelocity.vx *= 0.91;
+    panVelocity.vy *= 0.91;
+    if (Math.hypot(panVelocity.vx, panVelocity.vy) < 0.18) {
+      inertiaRaf = null;
+      return;
+    }
+    cam.x += panVelocity.vx;
+    cam.y += panVelocity.vy;
+    updateTransform();
+    inertiaRaf = requestAnimationFrame(step);
+  };
+  inertiaRaf = requestAnimationFrame(step);
+}
+
+// =============================================================================
+// Theme, Toast & Capabilities
+// =============================================================================
 function showToast(msg: string, duration = 2600): void {
   elToast.textContent = msg;
   elToast.classList.remove('hidden');
@@ -189,16 +506,26 @@ function updateCapabilitiesUI(): void {
   elAgentActions.classList.toggle('hidden', !canMessage && !canUpdateModelContext);
 }
 
+// =============================================================================
+// Camera & Geometry
+// =============================================================================
 function updateTransform(): void {
-  elViewport.setAttribute('transform', `translate(${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}) scale(${cam.scale.toFixed(4)})`);
+  elViewport.setAttribute(
+    'transform',
+    `translate(${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}) scale(${cam.scale.toFixed(4)})`,
+  );
   const gridStep = Math.max(12, 28 * cam.scale);
   elGridPattern.setAttribute('width', gridStep.toFixed(2));
   elGridPattern.setAttribute('height', gridStep.toFixed(2));
-  elGridPattern.setAttribute('patternTransform', `translate(${(cam.x % gridStep).toFixed(2)}, ${(cam.y % gridStep).toFixed(2)})`);
+  elGridPattern.setAttribute(
+    'patternTransform',
+    `translate(${(cam.x % gridStep).toFixed(2)}, ${(cam.y % gridStep).toFixed(2)})`,
+  );
   elZoomLabel.textContent = `${Math.round(cam.scale * 100)}%`;
 }
 
 function fitToView(padding = 60): void {
+  stopInertia();
   if (!currentGraph || currentGraph.nodes.length === 0) return;
   const rect = elStageWrap.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 20) return;
@@ -216,10 +543,10 @@ function fitToView(padding = 60): void {
 }
 
 function focusNode(node: GraphNode): void {
+  stopInertia();
   const rect = elStageWrap.getBoundingClientRect();
   if (rect.width < 20 || rect.height < 20) return;
-  const targetScale = Math.max(cam.scale, 0.72);
-  cam.scale = Math.min(1.3, targetScale);
+  cam.scale = Math.min(1.3, Math.max(cam.scale, 0.72));
   const cx = node.x + node.width / 2;
   const cy = node.y + node.height / 2;
   cam.x = rect.width / 2 - cx * cam.scale;
@@ -303,15 +630,108 @@ function computeEdgePath(src: GraphNode, dst: GraphNode): { d: string; midX: num
   };
 }
 
-function renderStatusBar(): void {
-  if (!currentGraph) {
+// =============================================================================
+// Subtree Folding & File Link Detection
+// =============================================================================
+function computeHiddenByCollapse(): Set<string> {
+  const hidden = new Set<string>();
+  if (!currentGraph || collapsedNodeIds.size === 0) return hidden;
+  const byId = new Map(currentGraph.nodes.map((n) => [n.id, n]));
+  const hideDescendants = (id: string) => {
+    const node = byId.get(id);
+    if (!node) return;
+    for (const cid of node.childrenIds) {
+      if (!hidden.has(cid)) {
+        hidden.add(cid);
+        hideDescendants(cid);
+      }
+    }
+  };
+  for (const cid of collapsedNodeIds) {
+    if (byId.has(cid)) hideDescendants(cid);
+  }
+  return hidden;
+}
+
+function countDescendants(nodeId: string, byId: Map<string, GraphNode>): number {
+  const seen = new Set<string>();
+  const stack = [...(byId.get(nodeId)?.childrenIds ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const n = byId.get(id);
+    if (n) stack.push(...n.childrenIds);
+  }
+  return seen.size;
+}
+
+function toggleFoldNode(nodeId: string): void {
+  if (collapsedNodeIds.has(nodeId)) {
+    collapsedNodeIds.delete(nodeId);
+  } else {
+    collapsedNodeIds.add(nodeId);
+  }
+  renderGraph();
+}
+
+function detectLinkedFileUri(node: GraphNode): { uri: string; label: string } | null {
+  const combined = `${node.text}\n${node.detailsText}`;
+  // Match explicit file:// URI or Windows/POSIX absolute file paths
+  const fileUriMatch = combined.match(/file:\/\/\/[^\s"'<>)\]]+/i);
+  if (fileUriMatch) {
+    const uri = fileUriMatch[0];
+    return { uri, label: decodeURIComponent(uri.split('/').pop() || uri) };
+  }
+  const winMatch = combined.match(/[A-Za-z]:[\\/][^\s"'<>)\]]+\.(?:ts|tsx|js|mjs|py|md|json|html|css|pptx|pdf|txt|prg)/i);
+  if (winMatch) {
+    const raw = winMatch[0].replace(/\\/g, '/');
+    return { uri: `file:///${encodeURI(raw)}`, label: raw.split('/').pop() || raw };
+  }
+  return null;
+}
+
+// =============================================================================
+// Rendering
+// =============================================================================
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function renderProgressAndStatusBar(): void {
+  if (!currentGraph || currentGraph.nodeCount === 0) {
+    elProgressStrip.classList.add('hidden');
     elStatusBar.classList.add('hidden');
+    elProgressPct.classList.add('hidden');
     return;
   }
   const counts: Record<string, number> = {};
   for (const n of currentGraph.nodes) {
     counts[n.status] = (counts[n.status] ?? 0) + 1;
   }
+  const total = currentGraph.nodeCount;
+  const doneCnt = counts.done ?? 0;
+  const activeCnt = counts.active ?? 0;
+  const urgentCnt = counts.urgent ?? 0;
+  const donePct = Math.round((doneCnt / total) * 100);
+
+  if (doneCnt + activeCnt + urgentCnt > 0) {
+    elProgressStrip.classList.remove('hidden');
+    elProgressDone.style.width = `${(doneCnt / total) * 100}%`;
+    elProgressActive.style.width = `${(activeCnt / total) * 100}%`;
+    elProgressUrgent.style.width = `${(urgentCnt / total) * 100}%`;
+    elProgressStrip.title = `已完成 ${doneCnt} · 推进中 ${activeCnt} · 紧急 ${urgentCnt} / 共 ${total} 节点`;
+    elProgressPct.textContent = `✓ ${donePct}%`;
+    elProgressPct.classList.remove('hidden');
+  } else {
+    elProgressStrip.classList.add('hidden');
+    elProgressPct.classList.add('hidden');
+  }
+
   const presets: StatusPreset[] = ['urgent', 'active', 'done', 'frozen', 'root'];
   const visible = presets.filter((p) => (counts[p] ?? 0) > 0);
   if (visible.length === 0) {
@@ -324,10 +744,10 @@ function renderStatusBar(): void {
 
   const allChip = document.createElement('button');
   allChip.className = `pg-filter-chip${statusFilter === null ? ' active' : ''}`;
-  allChip.textContent = `全部 ${currentGraph.nodeCount}`;
+  allChip.textContent = `全部 ${total}`;
   allChip.onclick = () => {
     statusFilter = null;
-    renderStatusBar();
+    renderProgressAndStatusBar();
     renderGraph();
   };
   elStatusBar.appendChild(allChip);
@@ -338,7 +758,7 @@ function renderStatusBar(): void {
     chip.innerHTML = `<span class="pg-chip-dot" style="background:${STATUS_META[p].dot}"></span>${STATUS_META[p].label} ${counts[p]}`;
     chip.onclick = () => {
       statusFilter = statusFilter === p ? null : p;
-      renderStatusBar();
+      renderProgressAndStatusBar();
       renderGraph();
     };
     elStatusBar.appendChild(chip);
@@ -366,12 +786,48 @@ function renderRecentFiles(): void {
   renderInto(elEmptyFilesList);
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
+function renderEdgesOnly(hiddenIds: Set<string>, matchedIds: Set<string>, hasFilter: boolean): void {
+  if (!currentGraph) return;
+  const nodeById = new Map(currentGraph.nodes.map((n) => [n.id, n]));
+  elEdgesLayer.innerHTML = '';
+
+  for (const edge of currentGraph.edges) {
+    if (hiddenIds.has(edge.sourceId) || hiddenIds.has(edge.targetId)) continue;
+    const src = nodeById.get(edge.sourceId);
+    const dst = nodeById.get(edge.targetId);
+    if (!src || !dst) continue;
+
+    const { d, midX, midY } = computeEdgePath(src, dst);
+    const isConnectedToSelected =
+      selectedNodeId !== null && (edge.sourceId === selectedNodeId || edge.targetId === selectedNodeId);
+    const isWorking = workingNodeIds.has(edge.sourceId) || workingNodeIds.has(edge.targetId);
+    const isDimmed =
+      hasFilter && !(matchedIds.has(edge.sourceId) || matchedIds.has(edge.targetId));
+
+    const pathEl = document.createElementNS(SVG_NS, 'path');
+    pathEl.setAttribute('d', d);
+    pathEl.setAttribute(
+      'class',
+      `pg-edge${isWorking ? ' working-flow' : isConnectedToSelected ? ' active' : ''}${isDimmed ? ' dimmed' : ''}`,
+    );
+    if (edge.lineType === 'dashed' && !isWorking) {
+      pathEl.setAttribute('stroke-dasharray', '6 5');
+    }
+    pathEl.setAttribute(
+      'marker-end',
+      isConnectedToSelected || isWorking ? 'url(#pg-arrow-active)' : 'url(#pg-arrow)',
+    );
+    elEdgesLayer.appendChild(pathEl);
+
+    if (edge.text) {
+      const label = document.createElementNS(SVG_NS, 'text');
+      label.setAttribute('x', String(midX));
+      label.setAttribute('y', String(midY - 8));
+      label.setAttribute('class', 'pg-edge-label');
+      label.textContent = edge.text;
+      elEdgesLayer.appendChild(label);
+    }
+  }
 }
 
 function renderGraph(): void {
@@ -404,59 +860,34 @@ function renderGraph(): void {
     elSearchCount.classList.add('hidden');
   }
 
-  const nodeById = new Map(currentGraph.nodes.map((n) => [n.id, n]));
+  const hiddenIds = computeHiddenByCollapse();
+  const byId = new Map(currentGraph.nodes.map((n) => [n.id, n]));
 
-  // Render edges
-  elEdgesLayer.innerHTML = '';
-  for (const edge of currentGraph.edges) {
-    const src = nodeById.get(edge.sourceId);
-    const dst = nodeById.get(edge.targetId);
-    if (!src || !dst) continue;
+  renderEdgesOnly(hiddenIds, matchedIds, hasFilter);
 
-    const { d, midX, midY } = computeEdgePath(src, dst);
-    const isConnectedToSelected =
-      selectedNodeId !== null && (edge.sourceId === selectedNodeId || edge.targetId === selectedNodeId);
-    const isDimmed =
-      hasFilter && !(matchedIds.has(edge.sourceId) || matchedIds.has(edge.targetId));
-
-    const pathEl = document.createElementNS(SVG_NS, 'path');
-    pathEl.setAttribute('d', d);
-    pathEl.setAttribute(
-      'class',
-      `pg-edge${isConnectedToSelected ? ' active' : ''}${isDimmed ? ' dimmed' : ''}`,
-    );
-    if (edge.lineType === 'dashed') {
-      pathEl.setAttribute('stroke-dasharray', '6 5');
-    }
-    pathEl.setAttribute(
-      'marker-end',
-      isConnectedToSelected ? 'url(#pg-arrow-active)' : 'url(#pg-arrow)',
-    );
-    elEdgesLayer.appendChild(pathEl);
-
-    if (edge.text) {
-      const label = document.createElementNS(SVG_NS, 'text');
-      label.setAttribute('x', String(midX));
-      label.setAttribute('y', String(midY - 8));
-      label.setAttribute('class', 'pg-edge-label');
-      label.textContent = edge.text;
-      elEdgesLayer.appendChild(label);
-    }
-  }
-
-  // Render nodes
   elNodesLayer.innerHTML = '';
   for (const node of currentGraph.nodes) {
+    if (hiddenIds.has(node.id)) continue;
+
     const g = document.createElementNS(SVG_NS, 'g');
     const isSelected = node.id === selectedNodeId;
     const isMatch = q.length > 0 && matchedIds.has(node.id);
     const isDimmed = hasFilter && !matchedIds.has(node.id);
+    const isWorking = workingNodeIds.has(node.id);
+    const isCollapsed = collapsedNodeIds.has(node.id);
 
     g.setAttribute(
       'class',
-      `pg-node-g${isSelected ? ' selected' : ''}${isMatch ? ' match' : ''}${isDimmed ? ' dimmed' : ''}`,
+      `pg-node-g${isSelected ? ' selected' : ''}${isMatch ? ' match' : ''}${isWorking ? ' working' : ''}${isDimmed ? ' dimmed' : ''}`,
     );
     g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
+
+    const inner = document.createElementNS(SVG_NS, 'g');
+    inner.setAttribute(
+      'class',
+      `pg-node-inner${lastPopNodeId === node.id ? ' pg-pop' : ''}${lastShakeNodeId === node.id ? ' pg-shake' : ''}`,
+    );
+    inner.setAttribute('data-node-inner', node.id);
 
     const style = nodeFillAndStroke(node);
 
@@ -469,9 +900,8 @@ function renderGraph(): void {
     rect.setAttribute('fill', style.fill);
     rect.setAttribute('stroke', style.stroke);
     rect.setAttribute('stroke-width', '2');
-    g.appendChild(rect);
+    inner.appendChild(rect);
 
-    // Multi-line text support
     const lines = (node.text || '(空节点)').split(/\r?\n/);
     const lineHeight = 28;
     const startY = node.height / 2 - ((lines.length - 1) * lineHeight) / 2;
@@ -482,28 +912,123 @@ function renderGraph(): void {
       txt.setAttribute('y', String(startY + i * lineHeight));
       txt.setAttribute('fill', style.textColor);
       txt.textContent = line;
-      g.appendChild(txt);
+      inner.appendChild(txt);
     });
 
-    // Badges (notes & children count)
-    if (node.hasDetails || node.childrenIds.length > 0) {
-      const parts: string[] = [];
-      if (node.hasDetails) parts.push('📝');
-      if (node.childrenIds.length > 0) parts.push(`${node.childrenIds.length}`);
-      const badge = document.createElementNS(SVG_NS, 'text');
-      badge.setAttribute('class', 'pg-node-badge');
-      badge.setAttribute('x', String(node.width - 10));
-      badge.setAttribute('y', '16');
-      badge.setAttribute('text-anchor', 'end');
-      badge.setAttribute('fill', style.textColor);
-      badge.setAttribute('opacity', '0.78');
-      badge.textContent = parts.join(' ');
-      g.appendChild(badge);
+    if (node.hasDetails) {
+      const noteBadge = document.createElementNS(SVG_NS, 'text');
+      noteBadge.setAttribute('class', 'pg-node-badge');
+      noteBadge.setAttribute('x', String(node.width - (node.childrenIds.length > 0 ? 48 : 10)));
+      noteBadge.setAttribute('y', '16');
+      noteBadge.setAttribute('text-anchor', 'end');
+      noteBadge.setAttribute('fill', style.textColor);
+      noteBadge.setAttribute('opacity', '0.82');
+      noteBadge.textContent = '📝';
+      inner.appendChild(noteBadge);
     }
 
-    g.addEventListener('click', (ev) => {
+    // Subtree fold pill on nodes with children
+    if (node.childrenIds.length > 0) {
+      const foldG = document.createElementNS(SVG_NS, 'g');
+      foldG.setAttribute('class', 'pg-fold-pill');
+      const descCount = isCollapsed ? countDescendants(node.id, byId) : node.childrenIds.length;
+      const pillText = isCollapsed ? `▸ +${descCount}` : `▾ ${descCount}`;
+      const pillW = isCollapsed ? 44 : 34;
+      const pillX = node.width - pillW - 6;
+      const pillY = 6;
+
+      const pillRect = document.createElementNS(SVG_NS, 'rect');
+      pillRect.setAttribute('x', String(pillX));
+      pillRect.setAttribute('y', String(pillY));
+      pillRect.setAttribute('width', String(pillW));
+      pillRect.setAttribute('height', '18');
+      pillRect.setAttribute('rx', '9');
+      pillRect.setAttribute('fill', isCollapsed ? 'rgba(99, 102, 241, 0.88)' : 'rgba(15, 23, 42, 0.35)');
+      foldG.appendChild(pillRect);
+
+      const pillLabel = document.createElementNS(SVG_NS, 'text');
+      pillLabel.setAttribute('x', String(pillX + pillW / 2));
+      pillLabel.setAttribute('y', String(pillY + 12.5));
+      pillLabel.setAttribute('text-anchor', 'middle');
+      pillLabel.setAttribute('font-size', '10.5');
+      pillLabel.setAttribute('font-weight', '700');
+      pillLabel.setAttribute('fill', '#ffffff');
+      pillLabel.textContent = pillText;
+      foldG.appendChild(pillLabel);
+
+      foldG.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      foldG.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleFoldNode(node.id);
+        const pt = stageLocalCoords(ev.clientX, ev.clientY);
+        spawnRipple(pt.x, pt.y, '#818cf8', 34);
+      });
+      inner.appendChild(foldG);
+    }
+
+    g.appendChild(inner);
+
+    // Node pointer interactions: left drag-to-move / click select, right-click radial wheel, double-click rename
+    g.addEventListener('pointerdown', (ev) => {
+      if (ev.button === 2) {
+        ev.stopPropagation();
+        openRadialWheel(node, ev.clientX, ev.clientY);
+        return;
+      }
+      if (ev.button !== 0) return;
       ev.stopPropagation();
-      selectNode(node.id);
+      closeRadialWheel();
+      elFilePopover.classList.add('hidden');
+      stopInertia();
+      dragNodeState = {
+        node,
+        pointerId: ev.pointerId,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        origX: node.x,
+        origY: node.y,
+        moved: false,
+        groupEl: g,
+      };
+      g.setPointerCapture(ev.pointerId);
+    });
+
+    g.addEventListener('pointermove', (ev) => {
+      if (!dragNodeState || dragNodeState.node.id !== node.id) return;
+      const dxScreen = ev.clientX - dragNodeState.startClientX;
+      const dyScreen = ev.clientY - dragNodeState.startClientY;
+      if (!dragNodeState.moved && Math.hypot(dxScreen, dyScreen) < 6) return;
+
+      dragNodeState.moved = true;
+      g.classList.add('dragging');
+      node.x = dragNodeState.origX + dxScreen / cam.scale;
+      node.y = dragNodeState.origY + dyScreen / cam.scale;
+      g.setAttribute('transform', `translate(${node.x.toFixed(2)}, ${node.y.toFixed(2)})`);
+      renderEdgesOnly(hiddenIds, matchedIds, hasFilter);
+    });
+
+    g.addEventListener('pointerup', (ev) => {
+      if (!dragNodeState || dragNodeState.node.id !== node.id) return;
+      const state = dragNodeState;
+      dragNodeState = null;
+      g.classList.remove('dragging');
+      if (state.moved) {
+        void persistNodeMove(node);
+      } else {
+        const pt = stageLocalCoords(ev.clientX, ev.clientY);
+        spawnRipple(pt.x, pt.y, style.dot, 44);
+        selectNode(node.id);
+      }
+    });
+
+    g.addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+      openInlineRename(node);
+    });
+
+    g.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
     });
 
     elNodesLayer.appendChild(g);
@@ -514,6 +1039,7 @@ function renderGraph(): void {
 
 function selectNode(nodeId: string | null): void {
   selectedNodeId = nodeId;
+  pendingDeleteConfirm = null;
   elPanelNoteEditor.classList.add('hidden');
   elPanelNoteView.classList.remove('hidden');
   renderGraph();
@@ -536,6 +1062,26 @@ function renderNodePanel(): void {
   elPanelNodeTitle.textContent = node.text;
   const style = nodeFillAndStroke(node);
   elPanelStatusBadge.style.background = style.dot;
+
+  // Fold button visibility
+  if (node.childrenIds.length > 0) {
+    elBtnFoldSubtree.classList.remove('hidden');
+    const isCollapsed = collapsedNodeIds.has(node.id);
+    elBtnFoldSubtree.textContent = isCollapsed ? '▸' : '▾';
+    elBtnFoldSubtree.title = isCollapsed ? '展开子树' : '折叠子树';
+  } else {
+    elBtnFoldSubtree.classList.add('hidden');
+  }
+
+  // Linked workspace file pill
+  const linked = detectLinkedFileUri(node);
+  if (linked) {
+    elLinkedFileName.textContent = linked.label;
+    elBtnOpenLinkedFile.dataset.uri = linked.uri;
+    elBtnOpenLinkedFile.classList.remove('hidden');
+  } else {
+    elBtnOpenLinkedFile.classList.add('hidden');
+  }
 
   // Status pills
   elStatusPills.innerHTML = '';
@@ -561,6 +1107,88 @@ function renderNodePanel(): void {
   elNoteTextarea.value = node.detailsText;
 }
 
+// =============================================================================
+// Right-Click Radial Status Wheel & Inline Double-Click Rename
+// =============================================================================
+function openRadialWheel(node: GraphNode, clientX: number, clientY: number): void {
+  radialNodeId = node.id;
+  const rect = elStageWrap.getBoundingClientRect();
+  const x = Math.max(96, Math.min(rect.width - 96, clientX - rect.left));
+  const y = Math.max(96, Math.min(rect.height - 96, clientY - rect.top));
+
+  elRadialWheel.style.left = `${x}px`;
+  elRadialWheel.style.top = `${y}px`;
+  elRadialCenterLabel.textContent = node.text.slice(0, 6);
+
+  // Clear old radial items
+  elRadialWheel.querySelectorAll('.pg-radial-item').forEach((n) => n.remove());
+
+  const presets: StatusPreset[] = ['urgent', 'active', 'done', 'frozen', 'root', 'default'];
+  const radius = 64;
+  presets.forEach((preset, idx) => {
+    const angle = -Math.PI / 2 + (idx * Math.PI * 2) / presets.length;
+    const ox = Math.cos(angle) * radius;
+    const oy = Math.sin(angle) * radius;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pg-radial-item';
+    btn.style.background = STATUS_META[preset].rgb;
+    btn.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
+    btn.textContent = STATUS_META[preset].short;
+    btn.dataset.preset = preset;
+
+    btn.addEventListener('mouseenter', () => {
+      btn.style.transform = `translate(${(ox * 1.12).toFixed(1)}px, ${(oy * 1.12).toFixed(1)}px) scale(1.12)`;
+      elRadialCenterLabel.textContent = STATUS_META[preset].label;
+    });
+    btn.addEventListener('mouseleave', () => {
+      btn.style.transform = `translate(${ox.toFixed(1)}px, ${oy.toFixed(1)}px)`;
+      elRadialCenterLabel.textContent = node.text.slice(0, 6);
+    });
+    btn.addEventListener('pointerup', (ev) => {
+      ev.stopPropagation();
+      closeRadialWheel();
+      void handleStatusChange(node, preset);
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      closeRadialWheel();
+      void handleStatusChange(node, preset);
+    });
+    elRadialWheel.appendChild(btn);
+  });
+
+  elRadialWheel.classList.remove('hidden');
+  spawnRipple(x, y, '#818cf8', 74);
+}
+
+function closeRadialWheel(): void {
+  radialNodeId = null;
+  elRadialWheel.classList.add('hidden');
+}
+
+function openInlineRename(node: GraphNode): void {
+  inlineRenameNodeId = node.id;
+  const pt = worldToStageCoords(node.x + node.width / 2, node.y + node.height / 2);
+  const rect = elStageWrap.getBoundingClientRect();
+  const left = Math.max(12, Math.min(rect.width - 250, pt.x - 115));
+  const top = Math.max(12, Math.min(rect.height - 52, pt.y - 22));
+  elInlineRenameForm.style.left = `${left}px`;
+  elInlineRenameForm.style.top = `${top}px`;
+  elInlineRenameInput.value = node.text;
+  elInlineRenameForm.classList.remove('hidden');
+  elInlineRenameInput.focus();
+  elInlineRenameInput.select();
+}
+
+function closeInlineRename(): void {
+  inlineRenameNodeId = null;
+  elInlineRenameForm.classList.add('hidden');
+}
+
+// =============================================================================
+// Server Mutations & Agent Interactions
+// =============================================================================
 function buildNodeContextMarkdown(node: GraphNode): string {
   if (!currentGraph) return node.text;
   const byId = new Map(currentGraph.nodes.map((n) => [n.id, n]));
@@ -577,9 +1205,7 @@ function buildNodeContextMarkdown(node: GraphNode): string {
     `状态：${node.status}`,
     `ID：${node.id}`,
   ];
-  if (node.detailsText) {
-    lines.push(`备注：\n${node.detailsText}`);
-  }
+  if (node.detailsText) lines.push(`备注：\n${node.detailsText}`);
   if (childrenLines.length > 0) {
     lines.push(`直接子节点（${childrenLines.length}）：\n${childrenLines.join('\n')}`);
   }
@@ -600,10 +1226,10 @@ function buildAdvancePrompt(node: GraphNode): string {
 async function callTool<T = ToolStructuredPayload>(
   name: string,
   args: Record<string, unknown>,
-): Promise<T | null> {
+): Promise<{ data: T | null; errorText?: string }> {
   if (!canCallServerTools) {
     showToast('当前宿主不支持调用服务端工具');
-    return null;
+    return { data: null, errorText: 'serverTools unavailable' };
   }
   const result = await app.callServerTool({ name, arguments: args });
   if (result.isError) {
@@ -612,10 +1238,9 @@ async function callTool<T = ToolStructuredPayload>(
         ?.map((c) => ('text' in c && typeof c.text === 'string' ? c.text : ''))
         .join(' ')
         .trim() || '操作失败';
-    showToast(errText, 3500);
-    return null;
+    return { data: null, errorText: errText };
   }
-  return (result.structuredContent ?? null) as T | null;
+  return { data: (result.structuredContent ?? null) as T | null };
 }
 
 function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldFit = false): void {
@@ -635,16 +1260,36 @@ function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldF
     elFileName.textContent = '未选择图谱';
     elFileStats.textContent = '0 节点';
     elEmptyTitle.textContent = 'Project Graph 沙盘';
-    elEmptyDesc.textContent = payload.message || '请输入一个 .prg 文件路径开始可视化与联动。';
+    elEmptyDesc.textContent = payload.message || '请输入 .prg 路径，或点左上角直接新建空白图谱。';
     elEmptyState.classList.remove('hidden');
     elStatusBar.classList.add('hidden');
+    elProgressStrip.classList.add('hidden');
     return;
   }
 
   if (payload.graph) {
     const isNewFile = !currentGraph || currentGraph.filePath !== payload.graph.filePath;
+    const prevById = new Map((currentGraph?.nodes ?? []).map((n) => [n.id, n]));
+
+    // If a working node's status or children changed on disk, celebrate!
+    if (!isNewFile && workingNodeIds.size > 0) {
+      for (const wid of [...workingNodeIds]) {
+        const before = prevById.get(wid);
+        const after = payload.graph.nodes.find((n) => n.id === wid);
+        if (before && after && (before.status !== after.status || before.childrenIds.length !== after.childrenIds.length)) {
+          workingNodeIds.delete(wid);
+          triggerNodePop(wid, '#10b981');
+        }
+      }
+    }
+
     currentGraph = payload.graph;
-    renderStatusBar();
+    if (isNewFile) {
+      collapsedNodeIds.clear();
+      workingNodeIds.clear();
+    }
+
+    renderProgressAndStatusBar();
     renderRecentFiles();
 
     if (payload.highlightNodeId) {
@@ -665,8 +1310,9 @@ function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldF
 async function loadGraphFromServer(prgPath?: string, shouldFit = false): Promise<void> {
   isBusy = true;
   try {
-    const payload = await callTool('app_load_graph', prgPath ? { prg_path: prgPath } : {});
-    if (payload) applyPayload(payload, shouldFit);
+    const { data, errorText } = await callTool('app_load_graph', prgPath ? { prg_path: prgPath } : {});
+    if (errorText) showToast(errorText, 3200);
+    if (data) applyPayload(data, shouldFit);
   } finally {
     isBusy = false;
     renderNodePanel();
@@ -678,13 +1324,19 @@ async function handleStatusChange(node: GraphNode, nextStatus: StatusPreset): Pr
   isBusy = true;
   renderNodePanel();
   try {
-    const payload = await callTool('app_update_node', {
+    const { data, errorText } = await callTool('app_update_node', {
       prg_path: currentGraph.filePath,
       node_id: node.id,
       status: nextStatus,
     });
-    if (payload) {
-      applyPayload(payload, false);
+    if (errorText) {
+      showToast(errorText, 3200);
+      return;
+    }
+    if (data) {
+      workingNodeIds.delete(node.id);
+      triggerNodePop(node.id, STATUS_META[nextStatus].dot);
+      applyPayload(data, false);
       showToast(`已更新为「${STATUS_META[nextStatus].label}」并写入 .prg`);
     }
   } finally {
@@ -693,17 +1345,175 @@ async function handleStatusChange(node: GraphNode, nextStatus: StatusPreset): Pr
   }
 }
 
+async function persistNodeMove(node: GraphNode): Promise<void> {
+  if (!currentGraph || isBusy) return;
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_move_node', {
+      prg_path: currentGraph.filePath,
+      node_id: node.id,
+      x: node.x,
+      y: node.y,
+    });
+    if (errorText) {
+      showToast(errorText, 3000);
+    } else if (data) {
+      applyPayload(data, false);
+      showToast('节点位置已保存', 1300);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleInlineRenameSubmit(ev: Event): Promise<void> {
+  ev.preventDefault();
+  if (!currentGraph || !inlineRenameNodeId || isBusy) return;
+  const nextText = elInlineRenameInput.value.trim();
+  if (!nextText) {
+    shakeElement(elInlineRenameForm);
+    showToast('节点标题不能为空', 1800);
+    return;
+  }
+  const nodeId = inlineRenameNodeId;
+  closeInlineRename();
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_update_node', {
+      prg_path: currentGraph.filePath,
+      node_id: nodeId,
+      text: nextText,
+    });
+    if (errorText) {
+      showToast(errorText, 3200);
+    } else if (data) {
+      triggerNodePop(nodeId, '#818cf8');
+      applyPayload(data, false);
+      showToast('节点标题已更新');
+    }
+  } finally {
+    isBusy = false;
+    renderNodePanel();
+  }
+}
+
+async function handleDeleteSelectedNode(): Promise<void> {
+  if (!currentGraph || !selectedNodeId || isBusy) return;
+  const node = currentGraph.nodes.find((n) => n.id === selectedNodeId);
+  if (!node) return;
+
+  // If this is the ONLY remaining node -> signature Project Graph boundary shake!
+  if (currentGraph.nodeCount <= 1) {
+    triggerNodeShake(node.id);
+    shakeElement(elNodePanel);
+    showToast('已经是最后一个节点了，不能再删啦！', 2400);
+    return;
+  }
+
+  // If node has children, require a playful 2nd click within 3.5s (with shake feedback!)
+  const now = Date.now();
+  const hasChildren = node.childrenIds.length > 0;
+  if (hasChildren && (!pendingDeleteConfirm || pendingDeleteConfirm.nodeId !== node.id || now > pendingDeleteConfirm.until)) {
+    pendingDeleteConfirm = { nodeId: node.id, until: now + 3500 };
+    triggerNodeShake(node.id);
+    showToast(`「${node.text}」包含子节点，再点一次 🗑️ 连同子树一起删除`, 3200);
+    return;
+  }
+
+  pendingDeleteConfirm = null;
+  const center = worldToStageCoords(node.x + node.width / 2, node.y + node.height / 2);
+  const style = nodeFillAndStroke(node);
+
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_delete_node', {
+      prg_path: currentGraph.filePath,
+      node_id: node.id,
+      delete_subtree: hasChildren,
+    });
+    if (errorText) {
+      triggerNodeShake(node.id);
+      shakeElement(elNodePanel);
+      showToast(errorText.replace(/^Error in app_delete_node:\s*/i, ''), 3000);
+      return;
+    }
+    if (data) {
+      selectedNodeId = null;
+      spawnBurst(center.x, center.y, style.dot, 16);
+      applyPayload(data, false);
+    }
+  } finally {
+    isBusy = false;
+    renderNodePanel();
+  }
+}
+
+async function handleUndo(): Promise<void> {
+  if (!currentGraph || isBusy) {
+    shakeElement(elBtnUndo);
+    return;
+  }
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_undo', { prg_path: currentGraph.filePath });
+    if (errorText) {
+      shakeElement(elBtnUndo);
+      showToast('暂无可撤销的备份记录', 2200);
+      return;
+    }
+    if (data) {
+      applyPayload(data, false);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
+async function handleCreateGraph(ev: Event): Promise<void> {
+  ev.preventDefault();
+  const prgPath = elCreatePathInput.value.trim();
+  if (!prgPath) {
+    shakeElement(elCreatePrgForm);
+    showToast('请先输入新图谱的保存路径', 2200);
+    return;
+  }
+  isBusy = true;
+  try {
+    const { data, errorText } = await callTool('app_create_graph', {
+      prg_path: prgPath,
+      root_text: elCreateRootInput.value.trim() || undefined,
+    });
+    if (errorText) {
+      shakeElement(elCreatePrgForm);
+      showToast(errorText, 3200);
+      return;
+    }
+    if (data) {
+      elFilePopover.classList.add('hidden');
+      elCreatePathInput.value = '';
+      elCreateRootInput.value = '';
+      applyPayload(data, true);
+    }
+  } finally {
+    isBusy = false;
+  }
+}
+
 async function handleSaveNote(): Promise<void> {
   if (!currentGraph || !selectedNodeId || isBusy) return;
   isBusy = true;
   try {
-    const payload = await callTool('app_update_node', {
+    const { data, errorText } = await callTool('app_update_node', {
       prg_path: currentGraph.filePath,
       node_id: selectedNodeId,
       details_text: elNoteTextarea.value,
     });
-    if (payload) {
-      applyPayload(payload, false);
+    if (errorText) {
+      showToast(errorText, 3200);
+      return;
+    }
+    if (data) {
+      applyPayload(data, false);
       elPanelNoteEditor.classList.add('hidden');
       elPanelNoteView.classList.remove('hidden');
       showToast('节点备注已保存至 .prg');
@@ -718,18 +1528,26 @@ async function handleAddChild(ev: Event): Promise<void> {
   ev.preventDefault();
   if (!currentGraph || !selectedNodeId || isBusy) return;
   const text = elAddChildInput.value.trim();
-  if (!text) return;
+  if (!text) {
+    shakeElement(elAddChildForm);
+    return;
+  }
   isBusy = true;
   try {
-    const payload = await callTool('app_add_child', {
+    const { data, errorText } = await callTool('app_add_child', {
       prg_path: currentGraph.filePath,
       parent_id: selectedNodeId,
       text,
       status: 'active',
     });
-    if (payload) {
+    if (errorText) {
+      showToast(errorText, 3200);
+      return;
+    }
+    if (data) {
       elAddChildInput.value = '';
-      applyPayload(payload, false);
+      if (data.highlightNodeId) triggerNodePop(data.highlightNodeId, '#f59e0b');
+      applyPayload(data, false);
       showToast(`已新增子节点「${text}」并自动重排`);
     }
   } finally {
@@ -742,13 +1560,43 @@ async function handleAutoLayout(): Promise<void> {
   if (!currentGraph || isBusy) return;
   isBusy = true;
   try {
-    const payload = await callTool('app_auto_layout', { prg_path: currentGraph.filePath });
-    if (payload) {
-      applyPayload(payload, true);
+    const { data, errorText } = await callTool('app_auto_layout', { prg_path: currentGraph.filePath });
+    if (errorText) {
+      showToast(errorText, 3200);
+      return;
+    }
+    if (data) {
+      applyPayload(data, true);
       showToast('已完成防重叠自动排版并写入 .prg（已备份 .bak）');
     }
   } finally {
     isBusy = false;
+  }
+}
+
+async function handleOpenLinkedFile(): Promise<void> {
+  const uri = elBtnOpenLinkedFile.dataset.uri;
+  if (!uri) return;
+  try {
+    const res = await (app as unknown as {
+      request: <T>(
+        req: { method: string; params: Record<string, unknown> },
+        schema: z.ZodType<T>,
+      ) => Promise<T>;
+    }).request(
+      {
+        method: 'com.google.antigravity/toggle-aux-pane',
+        params: { tabType: 'fileView', uri },
+      },
+      z.object({ isError: z.boolean().optional() }).passthrough(),
+    );
+    if (res.isError) {
+      shakeElement(elBtnOpenLinkedFile);
+      showToast('当前视图无法打开侧边文件标签（全屏模式不支持）', 2600);
+    }
+  } catch {
+    shakeElement(elBtnOpenLinkedFile);
+    showToast('当前宿主不支持打开侧边文件标签', 2400);
   }
 }
 
@@ -773,6 +1621,7 @@ async function handleAttachContext(): Promise<void> {
     });
     elAttachedLabel.textContent = `📎 已附到对话：${node.text}`;
     elAttachedBanner.classList.remove('hidden');
+    triggerNodePop(node.id, '#818cf8');
     showToast(`已挂载「${node.text}」上下文，发送下一条消息生效`);
   } catch (err) {
     showToast(`挂载上下文失败: ${err instanceof Error ? err.message : String(err)}`, 3200);
@@ -806,6 +1655,9 @@ async function handleAdvanceNode(inNewConversation: boolean): Promise<void> {
       };
     }
     await app.sendMessage(params as unknown as Parameters<App['sendMessage']>[0]);
+    workingNodeIds.add(node.id);
+    triggerNodePop(node.id, '#38bdf8');
+    renderGraph();
     showToast(
       inNewConversation
         ? `已在后台新对话发起推进：「${node.text}」`
@@ -816,13 +1668,13 @@ async function handleAdvanceNode(inNewConversation: boolean): Promise<void> {
   }
 }
 
-// Live sync polling for external edits (agent tools or desktop Project Graph saves)
 function startLiveSync(): void {
   window.setInterval(async () => {
     if (
       !currentGraph ||
       pollInFlight ||
       isBusy ||
+      dragNodeState !== null ||
       !canCallServerTools ||
       document.visibilityState !== 'visible'
     ) {
@@ -830,12 +1682,12 @@ function startLiveSync(): void {
     }
     pollInFlight = true;
     try {
-      const payload = await callTool('app_poll_changes', {
+      const { data } = await callTool('app_poll_changes', {
         prg_path: currentGraph.filePath,
         last_mtime_ms: currentGraph.mtimeMs,
       });
-      if (payload?.changed && payload.graph) {
-        applyPayload(payload, false);
+      if (data?.changed && data.graph) {
+        applyPayload(data, false);
         showToast('检测到 .prg 更新，已自动同步画布', 1800);
       }
     } catch {
@@ -846,24 +1698,41 @@ function startLiveSync(): void {
   }, 3000);
 }
 
-// Wire DOM events
+// =============================================================================
+// DOM Event Wiring
+// =============================================================================
+elBtnFxMode.addEventListener('click', () => {
+  const next: FxMode = fxMode === 'rich' ? 'lite' : 'rich';
+  setFxMode(next);
+  showToast(next === 'rich' ? '✨ 已开启灵动反馈模式（含微动效与惯性）' : '⚡ 已切换至极简专注模式', 2000);
+});
+
 elFilePickerBtn.addEventListener('click', (ev) => {
   ev.stopPropagation();
+  closeRadialWheel();
   elFilePopover.classList.toggle('hidden');
 });
 
 elOpenPathForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const p = elOpenPathInput.value.trim();
-  if (!p) return;
+  if (!p) {
+    shakeElement(elOpenPathForm);
+    return;
+  }
   elFilePopover.classList.add('hidden');
   void loadGraphFromServer(p, true);
 });
 
+elCreatePrgForm.addEventListener('submit', (ev) => void handleCreateGraph(ev));
+
 elEmptyOpenForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const p = elEmptyPathInput.value.trim();
-  if (!p) return;
+  if (!p) {
+    shakeElement(elEmptyOpenForm);
+    return;
+  }
   void loadGraphFromServer(p, true);
 });
 
@@ -881,10 +1750,15 @@ elSearchInput.addEventListener('keydown', (ev) => {
     if (match) {
       selectNode(match.id);
       focusNode(match);
+      triggerNodePop(match.id, '#facc15');
+    } else {
+      shakeElement(elSearchInput);
+      showToast(`没有找到包含「${searchQuery.trim()}」的节点`, 1800);
     }
   }
 });
 
+elBtnUndo.addEventListener('click', () => void handleUndo());
 elBtnFit.addEventListener('click', () => fitToView());
 elBtnLayout.addEventListener('click', () => void handleAutoLayout());
 elBtnRefresh.addEventListener('click', () => {
@@ -899,6 +1773,11 @@ elBtnRefresh.addEventListener('click', () => {
 elBtnZoomIn.addEventListener('click', () => zoomAt(1.22));
 elBtnZoomOut.addEventListener('click', () => zoomAt(1 / 1.22));
 elPanelClose.addEventListener('click', () => selectNode(null));
+elBtnFoldSubtree.addEventListener('click', () => {
+  if (selectedNodeId) toggleFoldNode(selectedNodeId);
+});
+elBtnDeleteNode.addEventListener('click', () => void handleDeleteSelectedNode());
+elBtnOpenLinkedFile.addEventListener('click', () => void handleOpenLinkedFile());
 
 elBtnToggleEditNote.addEventListener('click', () => {
   const editing = !elPanelNoteEditor.classList.contains('hidden');
@@ -912,59 +1791,146 @@ elBtnCancelNote.addEventListener('click', () => {
 });
 elBtnSaveNote.addEventListener('click', () => void handleSaveNote());
 elAddChildForm.addEventListener('submit', (ev) => void handleAddChild(ev));
+elInlineRenameForm.addEventListener('submit', (ev) => void handleInlineRenameSubmit(ev));
 
 elBtnAttachCtx.addEventListener('click', () => void handleAttachContext());
 elBtnClearContext.addEventListener('click', () => void handleClearContext());
 elBtnAdvanceNode.addEventListener('click', () => void handleAdvanceNode(false));
 elBtnAdvanceNew.addEventListener('click', () => void handleAdvanceNode(true));
 
-// Pan & Zoom interactions on SVG
-elStageWrap.addEventListener('wheel', (ev) => {
+// Stage Mouse / Pointer Interactions (Left / Middle / Right distinct tactile FX!)
+elStageWrap.addEventListener(
+  'wheel',
+  (ev) => {
+    ev.preventDefault();
+    stopInertia();
+    const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
+    zoomAt(factor, ev.clientX, ev.clientY);
+  },
+  { passive: false },
+);
+
+elStageWrap.addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
-  const factor = ev.deltaY < 0 ? 1.12 : 1 / 1.12;
-  zoomAt(factor, ev.clientX, ev.clientY);
-}, { passive: false });
+});
 
 elStageWrap.addEventListener('pointerdown', (ev) => {
   const target = ev.target as Element | null;
-  if (target && target.closest('.pg-node-g, .pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-attached-banner')) {
+  if (
+    target &&
+    target.closest(
+      '.pg-node-g, .pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename',
+    )
+  ) {
     return;
   }
+
+  closeRadialWheel();
+  closeInlineRename();
   elFilePopover.classList.add('hidden');
-  isPanning = true;
-  elStageWrap.classList.add('panning');
-  panStart = { x: ev.clientX, y: ev.clientY, camX: cam.x, camY: cam.y };
-  elStageWrap.setPointerCapture(ev.pointerId);
+  stopInertia();
+
+  const pt = stageLocalCoords(ev.clientX, ev.clientY);
+
+  // Right-button drag on empty canvas -> Project Graph luminous trail
+  if (ev.button === 2) {
+    isRightSweeping = true;
+    elStageWrap.setPointerCapture(ev.pointerId);
+    if (fxMode === 'rich') {
+      fxTrail.push({ x: pt.x, y: pt.y, alpha: 0.9 });
+      spawnRipple(pt.x, pt.y, '#818cf8', 28);
+      scheduleFxLoop();
+    }
+    return;
+  }
+
+  // Left (0) or Middle (1) pan
+  if (ev.button === 0 || ev.button === 1) {
+    if (ev.button === 1) ev.preventDefault();
+    isPanning = true;
+    panButton = ev.button;
+    elStageWrap.classList.add('panning');
+    panStart = { x: ev.clientX, y: ev.clientY, camX: cam.x, camY: cam.y };
+    panVelocity = { vx: 0, vy: 0, lastX: ev.clientX, lastY: ev.clientY, lastT: performance.now() };
+    elStageWrap.setPointerCapture(ev.pointerId);
+
+    if (fxMode === 'rich' && ev.button === 1) {
+      fxAnchor.x = pt.x;
+      fxAnchor.y = pt.y;
+      fxAnchor.active = true;
+      spawnRipple(pt.x, pt.y, '#38bdf8', 36);
+      scheduleFxLoop();
+    }
+  }
 });
 
 elStageWrap.addEventListener('pointermove', (ev) => {
+  if (isRightSweeping) {
+    if (fxMode === 'rich') {
+      const pt = stageLocalCoords(ev.clientX, ev.clientY);
+      fxTrail.push({ x: pt.x, y: pt.y, alpha: 0.92 });
+      if (fxTrail.length > 34) fxTrail.shift();
+      scheduleFxLoop();
+    }
+    return;
+  }
   if (!isPanning) return;
+
+  const now = performance.now();
+  const dt = Math.max(8, now - panVelocity.lastT);
+  const dx = ev.clientX - panVelocity.lastX;
+  const dy = ev.clientY - panVelocity.lastY;
+  panVelocity.vx = (dx / dt) * 16;
+  panVelocity.vy = (dy / dt) * 16;
+  panVelocity.lastX = ev.clientX;
+  panVelocity.lastY = ev.clientY;
+  panVelocity.lastT = now;
+
   cam.x = panStart.camX + (ev.clientX - panStart.x);
   cam.y = panStart.camY + (ev.clientY - panStart.y);
   updateTransform();
 });
 
 elStageWrap.addEventListener('pointerup', (ev) => {
+  if (isRightSweeping) {
+    isRightSweeping = false;
+    return;
+  }
   if (!isPanning) return;
   const moved = Math.hypot(ev.clientX - panStart.x, ev.clientY - panStart.y);
   isPanning = false;
+  fxAnchor.active = false;
   elStageWrap.classList.remove('panning');
+
   if (moved < 4) {
-    selectNode(null);
+    if (panButton === 0) {
+      const pt = stageLocalCoords(ev.clientX, ev.clientY);
+      spawnRipple(pt.x, pt.y, 'rgba(148, 163, 184, 0.7)', 28);
+      selectNode(null);
+    } else if (panButton === 1) {
+      fitToView();
+    }
+  } else {
+    startInertia();
   }
 });
 
 elStageWrap.addEventListener('dblclick', (ev) => {
   const target = ev.target as Element | null;
-  if (target && target.closest('.pg-node-g, .pg-node-panel')) return;
+  if (target && target.closest('.pg-node-g, .pg-node-panel, .pg-radial-wheel, .pg-inline-rename')) {
+    return;
+  }
   fitToView();
 });
 
 window.addEventListener('keydown', (ev) => {
   const tag = (document.activeElement?.tagName ?? '').toLowerCase();
   const inInput = tag === 'input' || tag === 'textarea';
+
   if (ev.key === 'Escape') {
     elFilePopover.classList.add('hidden');
+    closeRadialWheel();
+    closeInlineRename();
     if (inInput) {
       (document.activeElement as HTMLElement).blur();
     } else {
@@ -972,23 +1938,37 @@ window.addEventListener('keydown', (ev) => {
     }
     return;
   }
+
+  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !inInput) {
+    ev.preventDefault();
+    void handleUndo();
+    return;
+  }
+
   if (inInput) return;
+
   if (ev.key === '/') {
     ev.preventDefault();
     elSearchInput.focus();
   } else if (ev.key === 'f' || ev.key === 'F' || ev.key === '0') {
     fitToView();
+  } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedNodeId) {
+    ev.preventDefault();
+    void handleDeleteSelectedNode();
   }
 });
 
 window.addEventListener('resize', () => {
+  resizeFxCanvas();
   if (currentGraph && !hasFittedOnce) {
     fitToView();
   }
 });
 
-// Initialize MCP App SDK (register handlers BEFORE connect!)
-const app = new App({ name: 'Project Graph', version: '0.1.0' }, {});
+// =============================================================================
+// MCP App SDK Initialization (handlers registered BEFORE connect!)
+// =============================================================================
+const app = new App({ name: 'Project Graph', version: '0.2.0' }, {});
 
 app.ontoolinput = ({ arguments: args }) => {
   const prgPath = args && typeof args.prg_path === 'string' ? args.prg_path : undefined;
@@ -1022,6 +2002,8 @@ app.onhostcontextchanged = (ctx) => {
 };
 
 async function boot(): Promise<void> {
+  setFxMode(fxMode);
+  resizeFxCanvas();
   try {
     await app.connect();
     const ctx = app.getHostContext();
@@ -1029,7 +2011,6 @@ async function boot(): Promise<void> {
     updateCapabilitiesUI();
     startLiveSync();
 
-    // If no tool result arrives within 600ms (e.g. direct reopen), fetch default graph eagerly
     window.setTimeout(() => {
       if (!currentGraph && canCallServerTools) {
         void loadGraphFromServer(undefined, true);

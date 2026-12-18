@@ -7,11 +7,11 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div id="app" class="pg-root">
+    <div id="app" class="pg-root" data-fx="rich">
       <!-- Top Toolbar -->
       <header class="pg-toolbar">
         <div class="pg-file-group">
-          <button id="file-picker-btn" class="pg-file-btn" title="切换或打开 .prg 文件">
+          <button id="file-picker-btn" class="pg-file-btn" title="切换、打开或新建 .prg 文件">
             <span class="pg-file-dot"></span>
             <span id="file-name" class="pg-file-name">加载中...</span>
             <span id="file-stats" class="pg-stats-pill">0 节点</span>
@@ -37,6 +37,15 @@
         </div>
 
         <div class="pg-toolbar-actions">
+          <button id="btn-fx-mode" class="pg-mode-btn" title="切换 灵动动效 / 极简专注 模式">
+            <span id="fx-mode-icon">✨</span>
+            <span id="fx-mode-label">灵动</span>
+          </button>
+          <button id="btn-undo" class="pg-icon-btn" title="撤销上一步更改 (Ctrl+Z)">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M5.5 4.2L2.5 7l3 2.8M3 7h6.2a3.8 3.8 0 010 7.6H7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
           <button id="btn-fit" class="pg-icon-btn" title="居中适应视图 (F)">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6">
               <path d="M2.5 5.5V3a.5.5 0 01.5-.5h2.5M10.5 2.5H13a.5.5 0 01.5.5v2.5M13.5 10.5V13a.5.5 0 01-.5.5h-2.5M5.5 13.5H3a.5.5 0 01-.5-.5v-2.5" stroke-linecap="round" />
@@ -59,12 +68,19 @@
         </div>
       </header>
 
+      <!-- Progress Strip -->
+      <div id="progress-strip" class="pg-progress-strip hidden" title="任务状态分布">
+        <div id="progress-done" class="pg-progress-seg pg-seg-done"></div>
+        <div id="progress-active" class="pg-progress-seg pg-seg-active"></div>
+        <div id="progress-urgent" class="pg-progress-seg pg-seg-urgent"></div>
+      </div>
+
       <!-- Status Filter Bar -->
       <div id="status-bar" class="pg-status-bar hidden"></div>
 
-      <!-- File Switcher Popover -->
+      <!-- File Switcher & New Graph Popover -->
       <div id="file-popover" class="pg-file-popover hidden">
-        <div class="pg-popover-section-title">打开指定 .prg 路径</div>
+        <div class="pg-popover-section-title">打开已有 .prg 文件</div>
         <form id="open-path-form" class="pg-open-path-form">
           <input
             id="open-path-input"
@@ -74,6 +90,27 @@
           />
           <button type="submit" class="pg-btn pg-btn-primary pg-btn-sm">打开</button>
         </form>
+
+        <div class="pg-popover-divider"></div>
+        <div class="pg-popover-section-title">✨ 独立新建空白 .prg（无需桌面版）</div>
+        <form id="create-prg-form" class="pg-create-form">
+          <input
+            id="create-path-input"
+            class="pg-text-input"
+            type="text"
+            placeholder="保存路径，如 D:\ProjectGraph\新计划.prg"
+          />
+          <div class="pg-open-path-form">
+            <input
+              id="create-root-input"
+              class="pg-text-input"
+              type="text"
+              placeholder="根节点标题（可选）"
+            />
+            <button type="submit" class="pg-btn pg-btn-secondary pg-btn-sm">新建</button>
+          </div>
+        </form>
+
         <div id="recent-files-section" class="pg-recent-section hidden">
           <div class="pg-popover-section-title">最近与已发现的图谱</div>
           <div id="recent-files-list" class="pg-recent-list"></div>
@@ -117,6 +154,20 @@
           </g>
         </svg>
 
+        <!-- Tactile Micro-FX Overlay Canvas (zero CPU when idle, hidden in lite mode) -->
+        <canvas id="fx-canvas" class="pg-fx-canvas"></canvas>
+
+        <!-- Right-Click Radial Status Wheel -->
+        <div id="radial-wheel" class="pg-radial-wheel hidden" role="menu" aria-label="快捷状态色环">
+          <div class="pg-radial-center" id="radial-center-label">松手染色</div>
+        </div>
+
+        <!-- Inline Double-Click Rename Box -->
+        <form id="inline-rename-form" class="pg-inline-rename hidden">
+          <input id="inline-rename-input" class="pg-inline-rename-input" type="text" autocomplete="off" />
+          <button type="submit" class="pg-btn pg-btn-primary pg-btn-sm">保存</button>
+        </form>
+
         <!-- Empty / Loading State -->
         <div id="empty-state" class="pg-empty-state hidden">
           <div class="pg-empty-card">
@@ -141,6 +192,7 @@
           <button id="btn-zoom-out" class="pg-zoom-btn" title="缩小">−</button>
           <span id="zoom-label" class="pg-zoom-label">100%</span>
           <button id="btn-zoom-in" class="pg-zoom-btn" title="放大">+</button>
+          <span id="progress-pct" class="pg-progress-pct hidden" title="已完成占比"></span>
         </div>
 
         <!-- Attached Context Banner -->
@@ -153,17 +205,27 @@
         <aside id="node-panel" class="pg-node-panel hidden" aria-label="节点操作浮层">
           <div class="pg-node-panel-header">
             <div id="panel-breadcrumb" class="pg-breadcrumb"></div>
-            <button id="panel-close" class="pg-icon-btn pg-icon-btn-sm" title="关闭 (Esc)">✕</button>
+            <div class="pg-panel-header-actions">
+              <button id="btn-fold-subtree" class="pg-icon-btn pg-icon-btn-sm hidden" title="折叠/展开子树">▾</button>
+              <button id="btn-delete-node" class="pg-icon-btn pg-icon-btn-sm pg-danger-btn" title="删除节点 (Del)">🗑️</button>
+              <button id="panel-close" class="pg-icon-btn pg-icon-btn-sm" title="关闭 (Esc)">✕</button>
+            </div>
           </div>
 
           <div class="pg-node-title-row">
             <span id="panel-status-badge" class="pg-status-dot-lg"></span>
-            <h3 id="panel-node-title" class="pg-node-title"></h3>
+            <h3 id="panel-node-title" class="pg-node-title" title="双击画布节点可原地改名"></h3>
           </div>
+
+          <!-- Detected Linked File Action -->
+          <button id="btn-open-linked-file" class="pg-file-link-pill hidden" type="button">
+            <span>📄 在侧边栏打开关联文件：</span>
+            <strong id="linked-file-name"></strong>
+          </button>
 
           <!-- Status Switcher -->
           <div class="pg-section">
-            <div class="pg-section-label">状态色（点击即时保存至 .prg）</div>
+            <div class="pg-section-label">状态色（点击即时保存 · 右键节点可呼出色环）</div>
             <div id="status-pills" class="pg-status-pills"></div>
           </div>
 

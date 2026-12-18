@@ -1,7 +1,7 @@
 {
   "name": "project-graph-pane",
   "displayName": "Project Graph Pane",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "pinggai257",
   "repository": "https://github.com/pinggai257/agy-project-graph",
   "description": "Visualize and interactively edit Project Graph (.prg) infinite-canvas mind maps directly in Antigravity's side pane and sidebar, with two-way Super-Agent context and task dispatch.",

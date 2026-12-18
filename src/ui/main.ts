@@ -542,7 +542,7 @@ function updateAttachButtonsUI(): void {
   elBtnAttachCtx.innerHTML = hasAttachedContext
     ? '<span>✕ 取消附到对话</span>'
     : '<span>📎 附到对话</span>';
-  elBtnMultiAttach.textContent = hasAttachedContext ? '✕ 取消挂载' : '📎 批量附到对话';
+  elBtnMultiAttach.textContent = hasAttachedContext ? '✕ 取消挂载' : '📎 附到对话';
 }
 
 function applyTheme(

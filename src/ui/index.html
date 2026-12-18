@@ -223,18 +223,24 @@
 
           <!-- Multi-Select Floating Action Bar -->
           <div id="multi-bar" class="pg-multi-bar hidden" role="toolbar" aria-label="多选批量操作栏">
-            <span id="multi-count" class="pg-multi-count">已选 0 个</span>
-            <div id="multi-colors" class="pg-multi-colors"></div>
-            <button id="btn-multi-attach" class="pg-btn pg-btn-secondary pg-btn-sm hidden" title="将所有选中节点打包挂载为对话上下文">
-              📎 批量附到对话
-            </button>
-            <button id="btn-multi-advance" class="pg-btn pg-btn-primary pg-btn-sm hidden" title="让 Agent 针对这批节点规划并推进">
-              🚀 批量推进
-            </button>
-            <button id="btn-multi-delete" class="pg-icon-btn pg-icon-btn-sm pg-danger-btn" title="批量删除选中节点 (Del)">
-              🗑️
-            </button>
-            <button id="btn-multi-clear" class="pg-icon-btn pg-icon-btn-sm" title="取消多选 (Esc)">✕</button>
+            <button id="btn-multi-clear" class="pg-multi-close" title="取消多选 (Esc)">✕</button>
+            <div class="pg-multi-body">
+              <div class="pg-multi-row pg-multi-row-top">
+                <span id="multi-count" class="pg-multi-count">已选 0 个节点</span>
+                <div id="multi-colors" class="pg-multi-colors"></div>
+              </div>
+              <div class="pg-multi-row pg-multi-row-actions">
+                <button id="btn-multi-attach" class="pg-btn pg-btn-secondary hidden" title="将所有选中节点打包挂载为对话上下文">
+                  📎 附到对话
+                </button>
+                <button id="btn-multi-advance" class="pg-btn pg-btn-primary hidden" title="让 Agent 针对这批节点规划并推进">
+                  🚀 推进
+                </button>
+                <button id="btn-multi-delete" class="pg-btn pg-btn-danger-outline" title="批量删除选中节点 (Del)">
+                  🗑️ 删除
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 

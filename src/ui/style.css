@@ -558,42 +558,89 @@ body {
   pointer-events: auto;
 }
 
-/* Multi-Select Floating Bar — spacious, legible, never wraps button text */
+/* Multi-Select Floating Bar — left close button + vertical divider + structured 2-row body */
 .pg-multi-bar {
   display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 16px;
+  align-items: stretch;
+  padding: 0;
   border-radius: 16px;
   background: var(--bg-secondary);
   border: 1.5px solid var(--ring-primary);
   box-shadow: var(--panel-shadow);
   max-width: 100%;
-  flex-wrap: wrap;
+  overflow: hidden;
+}
+
+.pg-multi-close {
+  width: 44px;
+  flex-shrink: 0;
+  border: none;
+  border-right: 1px solid var(--border-primary);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+
+.pg-multi-close:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.pg-multi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 14px;
+  min-width: 0;
+}
+
+.pg-multi-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pg-multi-row-top {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.pg-multi-row-actions {
+  gap: 8px;
+  flex-wrap: nowrap;
 }
 
 .pg-multi-bar .pg-btn {
-  flex: 0 0 auto;
+  flex: 1 0 auto;
   height: 36px;
-  padding: 0 15px;
+  padding: 0 13px;
   font-size: 13.5px;
   border-radius: 9px;
   white-space: nowrap;
 }
 
-.pg-multi-bar .pg-icon-btn-sm {
-  width: 34px;
-  height: 34px;
-  font-size: 15px;
-  border-radius: 9px;
+.pg-btn-danger-outline {
+  background: transparent;
+  color: #ef4444;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+}
+
+.pg-btn-danger-outline:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: #ef4444;
 }
 
 .pg-multi-count {
   font-size: 13.5px;
   font-weight: 700;
   color: var(--text-primary);
-  padding: 0 4px;
   white-space: nowrap;
 }
 
@@ -601,9 +648,6 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 0 10px;
-  border-left: 1px solid var(--border-primary);
-  border-right: 1px solid var(--border-primary);
 }
 
 .pg-multi-color-dot {

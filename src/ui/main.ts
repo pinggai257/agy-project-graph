@@ -170,6 +170,8 @@ const elBtnAttachCtx = document.getElementById('btn-attach-ctx') as HTMLButtonEl
 const elBtnAdvanceNode = document.getElementById('btn-advance-node') as HTMLButtonElement;
 const elBtnAdvanceNew = document.getElementById('btn-advance-new') as HTMLButtonElement;
 const elToast = document.getElementById('toast') as HTMLDivElement;
+const elToastText = document.getElementById('toast-text') as HTMLSpanElement;
+const elToastUndoBtn = document.getElementById('toast-undo-btn') as HTMLButtonElement;
 
 // App state
 const prefersReducedMotion =
@@ -196,6 +198,7 @@ let lastPopNodeId: string | null = null;
 let lastShakeNodeId: string | null = null;
 let lastNodeClick: { nodeId: string; time: number } | null = null;
 let spacePressed = false;
+let hasAttachedContext = false;
 
 // Host capabilities
 let canMessage = false;
@@ -524,13 +527,21 @@ function startInertia(): void {
 // =============================================================================
 // Theme, Toast & Capabilities
 // =============================================================================
-function showToast(msg: string, duration = 2600): void {
-  elToast.textContent = msg;
+function showToast(msg: string, duration = 2600, undoable = false): void {
+  elToastText.textContent = msg;
+  elToastUndoBtn.classList.toggle('hidden', !undoable);
   elToast.classList.remove('hidden');
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     elToast.classList.add('hidden');
-  }, duration);
+  }, undoable ? Math.max(duration, 4200) : duration);
+}
+
+function updateAttachButtonsUI(): void {
+  elBtnAttachCtx.innerHTML = hasAttachedContext
+    ? '<span>✕ 取消附到对话</span>'
+    : '<span>📎 附到对话</span>';
+  elBtnMultiAttach.textContent = hasAttachedContext ? '✕ 取消挂载' : '📎 批量附到对话';
 }
 
 function applyTheme(
@@ -1593,7 +1604,8 @@ function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldF
       requestAnimationFrame(() => fitToView());
     }
     if (payload.toast) {
-      showToast(payload.toast);
+      const undoable = /删除|斩断|更新|新增|排版|连接/.test(payload.toast);
+      showToast(payload.toast, 2800, undoable);
     }
   }
 }
@@ -1628,7 +1640,7 @@ async function handleStatusChange(node: GraphNode, nextStatus: StatusPreset): Pr
       workingNodeIds.delete(node.id);
       triggerNodePop(node.id, STATUS_META[nextStatus].dot);
       applyPayload(data, false);
-      showToast(`已更新为「${STATUS_META[nextStatus].label}」并写入 .prg`);
+      showToast(`已更新为「${STATUS_META[nextStatus].label}」并写入 .prg`, 2600, true);
     }
   } finally {
     isBusy = false;
@@ -1651,7 +1663,7 @@ async function persistNodesMove(nodes: GraphNode[]): Promise<void> {
       if (errorText) showToast(errorText, 3000);
       else if (data) {
         applyPayload(data, false);
-        showToast('节点位置已保存', 1300);
+        showToast('节点位置已保存', 2200, true);
       }
     } else {
       const { data, errorText } = await callTool('app_batch_update_nodes', {
@@ -1661,7 +1673,7 @@ async function persistNodesMove(nodes: GraphNode[]): Promise<void> {
       if (errorText) showToast(errorText, 3000);
       else if (data) {
         applyPayload(data, false);
-        showToast(`已保存 ${nodes.length} 个节点的新位置`, 1500);
+        showToast(`已保存 ${nodes.length} 个节点的新位置`, 2400, true);
       }
     }
   } finally {
@@ -1684,7 +1696,7 @@ async function handleBatchStatus(status: StatusPreset): Promise<void> {
     } else if (data) {
       for (const id of ids.slice(0, 6)) triggerNodePop(id, STATUS_META[status].dot);
       applyPayload(data, false);
-      showToast(`已将 ${ids.length} 个节点批量改为「${STATUS_META[status].label}」`);
+      showToast(`已将 ${ids.length} 个节点批量改为「${STATUS_META[status].label}」`, 2800, true);
     }
   } finally {
     isBusy = false;
@@ -1721,7 +1733,12 @@ async function handleBatchDelete(): Promise<void> {
 }
 
 async function handleBatchAttachContext(): Promise<void> {
-  if (!currentGraph || selectedNodeIds.size === 0 || !canUpdateModelContext) return;
+  if (!canUpdateModelContext) return;
+  if (hasAttachedContext) {
+    await handleClearContext();
+    return;
+  }
+  if (!currentGraph || selectedNodeIds.size === 0) return;
   const nodes = currentGraph.nodes.filter((n) => selectedNodeIds.has(n.id));
   if (nodes.length === 0) return;
   const text = [
@@ -1744,9 +1761,11 @@ async function handleBatchAttachContext(): Promise<void> {
         } as unknown as { type: 'text'; text: string },
       ],
     });
+    hasAttachedContext = true;
+    updateAttachButtonsUI();
     elAttachedLabel.textContent = `📎 已附到对话：${nodes.length} 个选中节点`;
     elAttachedBanner.classList.remove('hidden');
-    showToast(`已将 ${nodes.length} 个节点打包挂载为对话上下文`);
+    showToast(`已挂载 ${nodes.length} 个节点，去左侧打字发送即生效`, 2600);
   } catch (err) {
     showToast(`挂载失败: ${err instanceof Error ? err.message : String(err)}`, 3000);
   }
@@ -2066,7 +2085,12 @@ async function handleOpenLinkedFile(): Promise<void> {
 }
 
 async function handleAttachContext(): Promise<void> {
-  if (!currentGraph || !selectedNodeId || !canUpdateModelContext) return;
+  if (!canUpdateModelContext) return;
+  if (hasAttachedContext) {
+    await handleClearContext();
+    return;
+  }
+  if (!currentGraph || !selectedNodeId) return;
   const node = currentGraph.nodes.find((n) => n.id === selectedNodeId);
   if (!node) return;
   try {
@@ -2084,10 +2108,12 @@ async function handleAttachContext(): Promise<void> {
         } as unknown as { type: 'text'; text: string },
       ],
     });
+    hasAttachedContext = true;
+    updateAttachButtonsUI();
     elAttachedLabel.textContent = `📎 已附到对话：${node.text}`;
     elAttachedBanner.classList.remove('hidden');
     triggerNodePop(node.id, '#818cf8');
-    showToast(`已挂载「${node.text}」上下文，发送下一条消息生效`);
+    showToast(`已挂载「${node.text}」，去左侧打字发送即生效`, 2600);
   } catch (err) {
     showToast(`挂载上下文失败: ${err instanceof Error ? err.message : String(err)}`, 3200);
   }
@@ -2097,10 +2123,11 @@ async function handleClearContext(): Promise<void> {
   if (!canUpdateModelContext) return;
   try {
     await app.updateModelContext({ content: [] });
+  } finally {
+    hasAttachedContext = false;
+    updateAttachButtonsUI();
     elAttachedBanner.classList.add('hidden');
-    showToast('已清除挂载的节点上下文');
-  } catch {
-    elAttachedBanner.classList.add('hidden');
+    showToast('已撤回挂载的节点上下文', 2000);
   }
 }
 
@@ -2252,6 +2279,10 @@ elSearchInput.addEventListener('keydown', (ev) => {
 });
 
 elBtnUndo.addEventListener('click', () => void handleUndo());
+elToastUndoBtn.addEventListener('click', () => {
+  elToast.classList.add('hidden');
+  void handleUndo();
+});
 elBtnFit.addEventListener('click', () => fitToView());
 elBtnLayout.addEventListener('click', () => void handleAutoLayout());
 elBtnRefresh.addEventListener('click', () => {
@@ -2325,7 +2356,7 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
   if (
     target &&
     target.closest(
-      '.pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename, .pg-multi-bar',
+      '.pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-bottom-stack, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename, .pg-multi-bar',
     )
   ) {
     return;

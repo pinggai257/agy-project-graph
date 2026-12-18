@@ -207,26 +207,35 @@
           <span id="progress-pct" class="pg-progress-pct hidden" title="已完成占比"></span>
         </div>
 
-        <!-- Attached Context Banner -->
-        <div id="attached-banner" class="pg-attached-banner hidden">
-          <span id="attached-label">📎 已附到对话</span>
-          <button id="btn-clear-context" class="pg-detach-btn" title="从聊天输入框撤回已挂载的节点上下文">✕ 取消挂载</button>
-        </div>
+        <!-- Bottom-Center Non-Overlapping Floating Stack -->
+        <div class="pg-bottom-stack">
+          <!-- Actionable Toast (auto-stacks cleanly above bars, never overlaps!) -->
+          <div id="toast" class="pg-toast hidden">
+            <span id="toast-text"></span>
+            <button id="toast-undo-btn" type="button" class="pg-toast-action hidden">↩️ 撤销</button>
+          </div>
 
-        <!-- Multi-Select Floating Action Bar -->
-        <div id="multi-bar" class="pg-multi-bar hidden" role="toolbar" aria-label="多选批量操作栏">
-          <span id="multi-count" class="pg-multi-count">已选 0 个</span>
-          <div id="multi-colors" class="pg-multi-colors"></div>
-          <button id="btn-multi-attach" class="pg-btn pg-btn-secondary pg-btn-sm hidden" title="将所有选中节点打包挂载为对话上下文">
-            📎 批量附到对话
-          </button>
-          <button id="btn-multi-advance" class="pg-btn pg-btn-primary pg-btn-sm hidden" title="让 Agent 针对这批节点规划并推进">
-            🚀 批量推进
-          </button>
-          <button id="btn-multi-delete" class="pg-icon-btn pg-icon-btn-sm pg-danger-btn" title="批量删除选中节点 (Del)">
-            🗑️
-          </button>
-          <button id="btn-multi-clear" class="pg-icon-btn pg-icon-btn-sm" title="取消多选 (Esc)">✕</button>
+          <!-- Attached Context Banner (right at the bottom where your eyes are) -->
+          <div id="attached-banner" class="pg-attached-banner hidden">
+            <span id="attached-label">📎 已附到对话</span>
+            <button id="btn-clear-context" class="pg-detach-btn" title="从聊天输入框撤回已挂载的节点上下文">✕ 取消挂载</button>
+          </div>
+
+          <!-- Multi-Select Floating Action Bar -->
+          <div id="multi-bar" class="pg-multi-bar hidden" role="toolbar" aria-label="多选批量操作栏">
+            <span id="multi-count" class="pg-multi-count">已选 0 个</span>
+            <div id="multi-colors" class="pg-multi-colors"></div>
+            <button id="btn-multi-attach" class="pg-btn pg-btn-secondary pg-btn-sm hidden" title="将所有选中节点打包挂载为对话上下文">
+              📎 批量附到对话
+            </button>
+            <button id="btn-multi-advance" class="pg-btn pg-btn-primary pg-btn-sm hidden" title="让 Agent 针对这批节点规划并推进">
+              🚀 批量推进
+            </button>
+            <button id="btn-multi-delete" class="pg-icon-btn pg-icon-btn-sm pg-danger-btn" title="批量删除选中节点 (Del)">
+              🗑️
+            </button>
+            <button id="btn-multi-clear" class="pg-icon-btn pg-icon-btn-sm" title="取消多选 (Esc)">✕</button>
+          </div>
         </div>
 
         <!-- Node Inspector Popover -->
@@ -305,9 +314,6 @@
             </button>
           </div>
         </aside>
-
-        <!-- Toast -->
-        <div id="toast" class="pg-toast hidden"></div>
       </main>
     </div>
 

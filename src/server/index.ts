@@ -1,0 +1,678 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ListResourcesRequestSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import {
+  addChildNodeInPrg,
+  autoLayoutPrg,
+  loadGraphDocument,
+  summarizeGraphForModel,
+  updateNodeInPrg,
+  type GraphDocument,
+  type StatusPreset,
+} from './prg.js';
+
+const APP_URI = 'ui://project-graph/app.html';
+const APP_MIME = 'text/html;profile=mcp-app';
+const VALID_STATUSES: StatusPreset[] = ['default', 'root', 'urgent', 'active', 'done', 'frozen'];
+const MAX_INLINE_JSON_BYTES = 700_000;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function parseArg(flag: string): string | undefined {
+  for (let i = 0; i < process.argv.length; i++) {
+    const a = process.argv[i];
+    if (a.startsWith(`${flag}=`)) return a.slice(flag.length + 1);
+    if (a === flag && process.argv[i + 1]) return process.argv[i + 1];
+  }
+  return undefined;
+}
+
+const DATA_DIR =
+  parseArg('--data_dir') ||
+  process.env.PROJECT_GRAPH_DATA_DIR ||
+  path.join(os.homedir(), '.gemini', 'config', 'plugins', 'project-graph-pane', '.data');
+
+const STATE_FILE = path.join(DATA_DIR, 'state.json');
+
+interface PluginState {
+  lastPrgPath?: string;
+  recentFiles: string[];
+}
+
+function readState(): PluginState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(STATE_FILE, 'utf-8')) as Partial<PluginState>;
+      return {
+        lastPrgPath: typeof raw.lastPrgPath === 'string' ? raw.lastPrgPath : undefined,
+        recentFiles: Array.isArray(raw.recentFiles)
+          ? raw.recentFiles.filter((x): x is string => typeof x === 'string')
+          : [],
+      };
+    }
+  } catch {
+    // Ignore corrupted state file and rebuild cleanly
+  }
+  return { recentFiles: [] };
+}
+
+function saveState(state: PluginState): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify(state, null, 2), 'utf-8');
+  } catch {
+    // Best-effort state persistence
+  }
+}
+
+function rememberPrgPath(filePath: string): PluginState {
+  const resolved = path.resolve(filePath);
+  const state = readState();
+  state.lastPrgPath = resolved;
+  const deduped = [resolved, ...state.recentFiles.filter((p) => p.toLowerCase() !== resolved.toLowerCase())];
+  state.recentFiles = deduped.slice(0, 12);
+  saveState(state);
+  return state;
+}
+
+function discoverPrgFiles(): { path: string; name: string; mtimeMs: number }[] {
+  const candidates = new Set<string>();
+  const envDefault = process.env.PROJECT_GRAPH_DEFAULT_PRG;
+  if (envDefault && fs.existsSync(envDefault)) {
+    candidates.add(path.resolve(envDefault));
+  }
+
+  const state = readState();
+  if (state.lastPrgPath && fs.existsSync(state.lastPrgPath)) {
+    candidates.add(path.resolve(state.lastPrgPath));
+  }
+  for (const r of state.recentFiles) {
+    if (fs.existsSync(r)) candidates.add(path.resolve(r));
+  }
+
+  const dirsToScan = [
+    process.cwd(),
+    path.join(os.homedir(), 'ProjectGraph'),
+    path.join(os.homedir(), 'Desktop'),
+    path.join(os.homedir(), 'Documents'),
+    'D:\\ProjectGraph',
+    'C:\\ProjectGraph',
+  ];
+
+  for (const dir of dirsToScan) {
+    try {
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (e.isFile() && e.name.toLowerCase().endsWith('.prg')) {
+          candidates.add(path.resolve(dir, e.name));
+        }
+      }
+    } catch {
+      // Ignore unreadable directories
+    }
+  }
+
+  const found: { path: string; name: string; mtimeMs: number }[] = [];
+  for (const p of candidates) {
+    try {
+      const st = fs.statSync(p);
+      if (st.isFile()) {
+        found.push({ path: p, name: path.basename(p), mtimeMs: st.mtimeMs });
+      }
+    } catch {
+      // Skip vanished file
+    }
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return found.slice(0, 20);
+}
+
+function resolvePrgPath(explicitPath?: string): string | null {
+  if (explicitPath && explicitPath.trim()) {
+    const resolved = path.resolve(explicitPath.trim());
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`PRG file not found: ${resolved}`);
+    }
+    return resolved;
+  }
+
+  const state = readState();
+  if (state.lastPrgPath && fs.existsSync(state.lastPrgPath)) {
+    return path.resolve(state.lastPrgPath);
+  }
+
+  const envDefault = process.env.PROJECT_GRAPH_DEFAULT_PRG;
+  if (envDefault && fs.existsSync(envDefault)) {
+    return path.resolve(envDefault);
+  }
+
+  const discovered = discoverPrgFiles();
+  if (discovered.length > 0) {
+    return discovered[0].path;
+  }
+
+  return null;
+}
+
+function loadAppHtml(): string {
+  const candidates = [
+    process.env.PROJECT_GRAPH_APP_HTML,
+    path.join(__dirname, 'app.html'),
+    path.join(__dirname, 'index.html'),
+    path.resolve(__dirname, '..', 'dist', 'app.html'),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return fs.readFileSync(p, 'utf-8');
+    }
+  }
+  return `<!doctype html><html><body><p>Project Graph UI bundle not found. Run <code>npm run build</code>.</p></body></html>`;
+}
+
+function buildGraphStructuredPayload(
+  doc: GraphDocument,
+  extra?: Record<string, unknown>,
+  allowLarge = false,
+): Record<string, unknown> {
+  const discovered = discoverPrgFiles();
+  const fullPayload: Record<string, unknown> = {
+    kind: 'graph',
+    graph: doc,
+    files: discovered,
+    ...extra,
+  };
+  if (allowLarge) return fullPayload;
+
+  const byteLen = Buffer.byteLength(JSON.stringify(fullPayload), 'utf-8');
+  if (byteLen <= MAX_INLINE_JSON_BYTES) {
+    return fullPayload;
+  }
+  return {
+    kind: 'graph_ref',
+    filePath: doc.filePath,
+    fileName: doc.fileName,
+    nodeCount: doc.nodeCount,
+    edgeCount: doc.edgeCount,
+    files: discovered,
+    ...extra,
+  };
+}
+
+function assertStatus(status: unknown): StatusPreset {
+  if (typeof status === 'string' && VALID_STATUSES.includes(status as StatusPreset)) {
+    return status as StatusPreset;
+  }
+  throw new Error(`Invalid status "${String(status)}". Expected one of: ${VALID_STATUSES.join(', ')}`);
+}
+
+const server = new Server(
+  {
+    name: 'project-graph-pane',
+    version: '0.1.0',
+  },
+  {
+    capabilities: {
+      tools: {},
+      resources: {},
+    },
+  },
+);
+
+server.setRequestHandler(ListResourcesRequestSchema, async () => {
+  return {
+    resources: [
+      {
+        uri: APP_URI,
+        name: 'Project Graph Interactive Canvas',
+        description: 'Interactive infinite-canvas viewer and editor for Project Graph (.prg) files.',
+        mimeType: APP_MIME,
+        _meta: {
+          ui: {
+            prefersBorder: false,
+          },
+        },
+      },
+    ],
+  };
+});
+
+server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+  if (request.params.uri !== APP_URI) {
+    throw new Error(`Unknown resource URI: ${request.params.uri}`);
+  }
+  return {
+    contents: [
+      {
+        uri: APP_URI,
+        mimeType: APP_MIME,
+        text: loadAppHtml(),
+        _meta: {
+          ui: {
+            prefersBorder: false,
+          },
+        },
+      },
+    ],
+  };
+});
+
+server.setRequestHandler(ListToolsRequestSchema, async () => {
+  return {
+    tools: [
+      {
+        name: 'open_graph',
+        title: 'Project Graph',
+        description:
+          'Open and visualize a Project Graph (.prg) file in the interactive side pane or global canvas. Leave prg_path empty to open the most recent or discovered .prg file.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: {
+              type: 'string',
+              description: 'Optional absolute path to a .prg file. Defaults to the last opened or auto-discovered .prg file.',
+            },
+          },
+        },
+        _meta: {
+          ui: {
+            resourceUri: APP_URI,
+            visibility: ['model', 'app'],
+          },
+          'com.google.antigravity/ui': {
+            entrypoints: [
+              { type: 'aux_pane', title: 'Project Graph' },
+              { type: 'global', title: 'Project Graph' },
+            ],
+          },
+        },
+      },
+      {
+        name: 'update_node_status',
+        title: 'Update Project Graph Node Status',
+        description:
+          'Update the semantic status color of a node in a .prg file (with automatic .bak backup) and refresh the canvas view.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: {
+              type: 'string',
+              description: 'Path to the .prg file. Optional if a file was already opened.',
+            },
+            node_text_or_id: {
+              type: 'string',
+              description: 'Exact node UUID, exact text, or unique substring of the node to update.',
+            },
+            status: {
+              type: 'string',
+              enum: VALID_STATUSES,
+              description: 'Semantic status color preset.',
+            },
+            auto_layout: {
+              type: 'boolean',
+              description: 'Optional: re-layout the graph after updating. Default false (preserves existing node coordinates).',
+            },
+          },
+          required: ['node_text_or_id', 'status'],
+        },
+        _meta: {
+          ui: {
+            resourceUri: APP_URI,
+            visibility: ['model', 'app'],
+          },
+        },
+      },
+      {
+        name: 'add_child_node',
+        title: 'Add Project Graph Child Node',
+        description:
+          'Add a new child node under an existing parent node in a .prg file, auto-layout cleanly without overlaps (with .bak backup), and refresh the canvas.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: {
+              type: 'string',
+              description: 'Path to the .prg file. Optional if a file was already opened.',
+            },
+            parent: {
+              type: 'string',
+              description: 'Parent node UUID, exact text, or unique substring.',
+            },
+            text: {
+              type: 'string',
+              description: 'Text label of the new child node.',
+            },
+            status: {
+              type: 'string',
+              enum: VALID_STATUSES,
+              description: 'Optional initial status preset (default: "default").',
+            },
+            details: {
+              type: 'string',
+              description: 'Optional multi-line note/details attached to the new node.',
+            },
+            edge_text: {
+              type: 'string',
+              description: 'Optional label on the connecting edge.',
+            },
+          },
+          required: ['parent', 'text'],
+        },
+        _meta: {
+          ui: {
+            resourceUri: APP_URI,
+            visibility: ['model', 'app'],
+          },
+        },
+      },
+      // App-only tools (hidden from the model, callable only by the MCP App UI)
+      {
+        name: 'app_load_graph',
+        description: 'App-only: load full graph document and discovered .prg files list.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+          },
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_update_node',
+        description: 'App-only: persist node status/text/details changes directly to the .prg file.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            node_id: { type: 'string' },
+            status: { type: 'string', enum: VALID_STATUSES },
+            text: { type: 'string' },
+            details_text: { type: 'string' },
+            auto_layout: { type: 'boolean' },
+          },
+          required: ['prg_path', 'node_id'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_add_child',
+        description: 'App-only: create a child node from the interactive canvas and persist to .prg.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            parent_id: { type: 'string' },
+            text: { type: 'string' },
+            status: { type: 'string', enum: VALID_STATUSES },
+            details_text: { type: 'string' },
+          },
+          required: ['prg_path', 'parent_id', 'text'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_auto_layout',
+        description: 'App-only: cleanly re-layout all nodes in the .prg file without overlaps.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+          },
+          required: ['prg_path'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+      {
+        name: 'app_poll_changes',
+        description: 'App-only: check if the .prg file changed on disk and return updated graph if needed.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: { type: 'string' },
+            last_mtime_ms: { type: 'number' },
+          },
+          required: ['prg_path', 'last_mtime_ms'],
+        },
+        _meta: {
+          ui: {
+            visibility: ['app'],
+          },
+        },
+      },
+    ],
+  };
+});
+
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const name = request.params.name;
+  const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+
+  try {
+    if (name === 'open_graph') {
+      const explicit = typeof args.prg_path === 'string' ? args.prg_path : undefined;
+      const resolved = resolvePrgPath(explicit);
+      if (!resolved) {
+        const files = discoverPrgFiles();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: 'No .prg file found automatically. Please specify prg_path (e.g. D:\\ProjectGraph\\your_graph.prg) or enter a path in the Project Graph pane.',
+            },
+          ],
+          structuredContent: {
+            kind: 'empty',
+            files,
+            message: '未自动找到 .prg 文件，请在上方输入文件路径或让 Agent 调用 open_graph(prg_path) 打开。',
+          },
+        };
+      }
+      rememberPrgPath(resolved);
+      const doc = loadGraphDocument(resolved);
+      return {
+        content: [{ type: 'text', text: summarizeGraphForModel(doc) }],
+        structuredContent: buildGraphStructuredPayload(doc),
+      };
+    }
+
+    if (name === 'update_node_status') {
+      const resolved = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!resolved) throw new Error('No .prg file specified or previously opened.');
+      const target = String(args.node_text_or_id ?? '').trim();
+      if (!target) throw new Error('node_text_or_id is required.');
+      const status = assertStatus(args.status);
+      const autoLayout = Boolean(args.auto_layout);
+
+      rememberPrgPath(resolved);
+      const { doc, updatedNode } = updateNodeInPrg(resolved, target, {
+        status,
+        autoLayout,
+      });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Updated node "${updatedNode.text}" (${updatedNode.id}) to status [${status}] in ${doc.fileName} (backup saved to ${doc.fileName}.bak).`,
+          },
+        ],
+        structuredContent: buildGraphStructuredPayload(doc, {
+          highlightNodeId: updatedNode.id,
+          toast: `已将「${updatedNode.text}」状态更新为 ${status}`,
+        }),
+      };
+    }
+
+    if (name === 'add_child_node') {
+      const resolved = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!resolved) throw new Error('No .prg file specified or previously opened.');
+      const parent = String(args.parent ?? '').trim();
+      const text = String(args.text ?? '').trim();
+      if (!parent) throw new Error('parent is required.');
+      if (!text) throw new Error('text is required.');
+      const status: StatusPreset = args.status !== undefined ? assertStatus(args.status) : 'default';
+      const details = typeof args.details === 'string' ? args.details : undefined;
+      const edgeText = typeof args.edge_text === 'string' ? args.edge_text : '';
+
+      rememberPrgPath(resolved);
+      const { doc, createdNode, parentNode } = addChildNodeInPrg(
+        resolved,
+        parent,
+        text,
+        status,
+        details,
+        edgeText,
+      );
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Added child node "${createdNode.text}" [${status}] under "${parentNode.text}" in ${doc.fileName} and auto-laid out ${doc.nodeCount} nodes (backup saved to ${doc.fileName}.bak).`,
+          },
+        ],
+        structuredContent: buildGraphStructuredPayload(doc, {
+          highlightNodeId: createdNode.id,
+          toast: `已新增子节点「${createdNode.text}」并自动重排`,
+        }),
+      };
+    }
+
+    if (name === 'app_load_graph') {
+      const explicit = typeof args.prg_path === 'string' ? args.prg_path : undefined;
+      const resolved = resolvePrgPath(explicit);
+      if (!resolved) {
+        return {
+          content: [{ type: 'text', text: 'No .prg file found.' }],
+          structuredContent: { kind: 'empty', files: discoverPrgFiles() },
+        };
+      }
+      rememberPrgPath(resolved);
+      const doc = loadGraphDocument(resolved);
+      return {
+        content: [{ type: 'text', text: `Loaded ${doc.fileName}` }],
+        structuredContent: buildGraphStructuredPayload(doc, undefined, true),
+      };
+    }
+
+    if (name === 'app_update_node') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const nodeId = String(args.node_id ?? '').trim();
+      if (!nodeId) throw new Error('node_id is required.');
+      const status = args.status !== undefined ? assertStatus(args.status) : undefined;
+      const text = typeof args.text === 'string' ? args.text : undefined;
+      const detailsText = typeof args.details_text === 'string' ? args.details_text : undefined;
+      const autoLayout = Boolean(args.auto_layout);
+
+      const { doc, updatedNode } = updateNodeInPrg(prgPath, nodeId, {
+        status,
+        text,
+        detailsText,
+        autoLayout,
+      });
+      return {
+        content: [{ type: 'text', text: `Saved node ${updatedNode.id}` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { highlightNodeId: updatedNode.id },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_add_child') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const parentId = String(args.parent_id ?? '').trim();
+      const text = String(args.text ?? '').trim();
+      const status: StatusPreset = args.status !== undefined ? assertStatus(args.status) : 'default';
+      const detailsText = typeof args.details_text === 'string' ? args.details_text : undefined;
+
+      const { doc, createdNode } = addChildNodeInPrg(prgPath, parentId, text, status, detailsText);
+      return {
+        content: [{ type: 'text', text: `Created child ${createdNode.id}` }],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          { highlightNodeId: createdNode.id },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'app_auto_layout') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('prg_path is required.');
+      const doc = autoLayoutPrg(prgPath);
+      return {
+        content: [{ type: 'text', text: `Auto-laid out ${doc.fileName}` }],
+        structuredContent: buildGraphStructuredPayload(doc, undefined, true),
+      };
+    }
+
+    if (name === 'app_poll_changes') {
+      const prgPath = typeof args.prg_path === 'string' ? path.resolve(args.prg_path) : '';
+      const lastMtime = typeof args.last_mtime_ms === 'number' ? args.last_mtime_ms : 0;
+      if (!prgPath || !fs.existsSync(prgPath)) {
+        return {
+          content: [{ type: 'text', text: 'unchanged' }],
+          structuredContent: { changed: false },
+        };
+      }
+      const st = fs.statSync(prgPath);
+      if (Math.abs(st.mtimeMs - lastMtime) < 1) {
+        return {
+          content: [{ type: 'text', text: 'unchanged' }],
+          structuredContent: { changed: false },
+        };
+      }
+      const doc = loadGraphDocument(prgPath);
+      return {
+        content: [{ type: 'text', text: 'changed' }],
+        structuredContent: { changed: true, ...buildGraphStructuredPayload(doc, undefined, true) },
+      };
+    }
+
+    throw new Error(`Unknown tool: ${name}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      isError: true,
+      content: [{ type: 'text', text: `Error in ${name}: ${msg}` }],
+    };
+  }
+});
+
+async function main(): Promise<void> {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+}
+
+main().catch((err) => {
+  console.error('[project-graph-pane] Fatal server error:', err);
+  process.exit(1);
+});

@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const serverPath = path.join(rootDir, 'dist', 'server.mjs');
+
+const samplePrg = process.argv[2];
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-pane-e2e-'));
+const dataDir = path.join(tmpDir, 'data');
+
+let testPrg = '';
+if (samplePrg && fs.existsSync(samplePrg)) {
+  testPrg = path.join(tmpDir, path.basename(samplePrg));
+  fs.copyFileSync(samplePrg, testPrg);
+  console.log(`[e2e] Using copied fixture: ${testPrg} (source: ${samplePrg})`);
+} else {
+  throw new Error(`Sample .prg file not found: ${samplePrg}`);
+}
+
+const transport = new StdioClientTransport({
+  command: 'node',
+  args: [serverPath, `--data_dir=${dataDir}`],
+  env: {
+    ...process.env,
+    PROJECT_GRAPH_DEFAULT_PRG: testPrg,
+  },
+});
+
+const client = new Client({ name: 'pg-e2e-client', version: '0.1.0' });
+
+try {
+  await client.connect(transport);
+
+  // 1. Verify UI resource
+  const resList = await client.listResources();
+  const uiRes = resList.resources.find((r) => r.uri === 'ui://project-graph/app.html');
+  assert.ok(uiRes, 'ui://project-graph/app.html resource missing');
+  assert.equal(uiRes.mimeType, 'text/html;profile=mcp-app');
+
+  const resRead = await client.readResource({ uri: 'ui://project-graph/app.html' });
+  const htmlContent = resRead.contents[0];
+  assert.ok('text' in htmlContent && htmlContent.text.length > 1000, 'HTML bundle is empty');
+  assert.ok(htmlContent.text.length < 10 * 1024 * 1024, 'HTML bundle exceeds 10 MiB');
+  console.log(`[e2e] UI resource OK (${(htmlContent.text.length / 1024).toFixed(1)} KiB)`);
+
+  // 2. Verify tool metadata & entrypoints
+  const toolList = await client.listTools();
+  const openTool = toolList.tools.find((t) => t.name === 'open_graph');
+  assert.ok(openTool, 'open_graph tool missing');
+  const openMeta = openTool._meta;
+  assert.equal(openMeta?.ui?.resourceUri, 'ui://project-graph/app.html');
+  const agyUi = openMeta?.['com.google.antigravity/ui'];
+  assert.ok(agyUi?.entrypoints?.some((e) => e.type === 'aux_pane'), 'aux_pane entrypoint missing');
+  assert.ok(agyUi?.entrypoints?.some((e) => e.type === 'global'), 'global entrypoint missing');
+
+  const appOnly = toolList.tools.find((t) => t.name === 'app_update_node');
+  assert.ok(appOnly, 'app_update_node missing');
+  const appOnlyMeta = appOnly._meta;
+  assert.deepEqual(appOnlyMeta?.ui?.visibility, ['app']);
+  console.log(`[e2e] Tool metadata & entrypoints OK (${toolList.tools.length} tools)`);
+
+  // 3. Call open_graph with empty args {} (entrypoint default)
+  const openRes = await client.callTool({ name: 'open_graph', arguments: {} });
+  assert.ok(!openRes.isError, 'open_graph({}) returned error');
+  const openStruct = openRes.structuredContent;
+  assert.equal(openStruct.kind, 'graph');
+  assert.ok(openStruct.graph.nodeCount > 0, 'Expected at least 1 node');
+  console.log(
+    `[e2e] open_graph({}) OK -> ${openStruct.graph.nodeCount} nodes, ${openStruct.graph.edgeCount} edges`,
+  );
+
+  // 4. Test update_node_status
+  const firstNode = openStruct.graph.nodes[0];
+  const updRes = await client.callTool({
+    name: 'update_node_status',
+    arguments: {
+      prg_path: testPrg,
+      node_text_or_id: firstNode.id,
+      status: 'active',
+    },
+  });
+  assert.ok(!updRes.isError, 'update_node_status failed');
+  assert.ok(fs.existsSync(`${testPrg}.bak`), '.bak backup was not created');
+  console.log(`[e2e] update_node_status OK on "${firstNode.text}" + .bak created`);
+
+  // 5. Test add_child_node (writes & auto-layouts)
+  const addRes = await client.callTool({
+    name: 'add_child_node',
+    arguments: {
+      prg_path: testPrg,
+      parent: firstNode.id,
+      text: 'E2E 验证子节点',
+      status: 'done',
+      details: '由端到端自检脚本自动添加并验证回写',
+    },
+  });
+  assert.ok(!addRes.isError, 'add_child_node failed');
+  const addStruct = addRes.structuredContent;
+  assert.equal(addStruct.graph.nodeCount, openStruct.graph.nodeCount + 1);
+  assert.equal(addStruct.graph.edgeCount, openStruct.graph.edgeCount + 1);
+  console.log(`[e2e] add_child_node OK -> now ${addStruct.graph.nodeCount} nodes`);
+
+  // 6. Test app_update_node (app-only persistence)
+  const created = addStruct.graph.nodes.find((n) => n.text === 'E2E 验证子节点');
+  assert.ok(created, 'Created child node not found in graph');
+  const appUpd = await client.callTool({
+    name: 'app_update_node',
+    arguments: {
+      prg_path: testPrg,
+      node_id: created.id,
+      status: 'urgent',
+      details_text: '已通过 app_update_node 更新备注',
+    },
+  });
+  assert.ok(!appUpd.isError, 'app_update_node failed');
+  console.log(`[e2e] app_update_node OK`);
+
+  // Emit testPrg path so caller can also run prg_helper.py inspect on it
+  console.log(`E2E_OUTPUT_PRG=${testPrg}`);
+} finally {
+  await client.close();
+}

@@ -1,0 +1,14 @@
+{
+  "name": "project-graph-pane",
+  "displayName": "Project Graph Pane",
+  "version": "0.1.0",
+  "author": "pinggai257",
+  "repository": "https://github.com/pinggai257/agy-project-graph",
+  "description": "Visualize and interactively edit Project Graph (.prg) infinite-canvas mind maps directly in Antigravity's side pane and sidebar, with two-way Super-Agent context and task dispatch.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "在侧边栏打开我的 Project Graph 规划图并总结当前紧急事项",
+    "把当前正在推进的节点状态改为 done，并在它下面拆出 3 个可执行子节点",
+    "结合侧边栏选中的节点上下文，帮我制定并推进下一步具体行动"
+  ]
+}

@@ -153,6 +153,7 @@ const elBtnDeleteNode = document.getElementById('btn-delete-node') as HTMLButton
 const elPanelClose = document.getElementById('panel-close') as HTMLButtonElement;
 const elPanelStatusBadge = document.getElementById('panel-status-badge') as HTMLSpanElement;
 const elPanelNodeTitle = document.getElementById('panel-node-title') as HTMLHeadingElement;
+const elBtnRenameNode = document.getElementById('btn-rename-node') as HTMLButtonElement;
 const elBtnOpenLinkedFile = document.getElementById('btn-open-linked-file') as HTMLButtonElement;
 const elLinkedFileName = document.getElementById('linked-file-name') as HTMLElement;
 const elStatusPills = document.getElementById('status-pills') as HTMLDivElement;
@@ -193,6 +194,7 @@ let inlineRenameNodeId: string | null = null;
 let radialNodeId: string | null = null;
 let lastPopNodeId: string | null = null;
 let lastShakeNodeId: string | null = null;
+let lastNodeClick: { nodeId: string; time: number } | null = null;
 let spacePressed = false;
 
 // Host capabilities
@@ -1256,19 +1258,28 @@ function renderGraph(): void {
       if (state.moved) {
         void persistNodesMove(state.items.map((it) => it.node));
       } else {
-        const pt = stageLocalCoords(ev.clientX, ev.clientY);
-        spawnRipple(pt.x, pt.y, style.dot, 44);
-        if (state.shiftKey) {
-          toggleNodeInSelection(node.id);
-        } else {
+        const now = performance.now();
+        const isDoubleClick =
+          !state.shiftKey &&
+          lastNodeClick !== null &&
+          lastNodeClick.nodeId === node.id &&
+          now - lastNodeClick.time < 380;
+
+        if (isDoubleClick) {
+          lastNodeClick = null;
           selectNode(node.id);
+          openInlineRename(node);
+        } else {
+          lastNodeClick = { nodeId: node.id, time: now };
+          const pt = stageLocalCoords(ev.clientX, ev.clientY);
+          spawnRipple(pt.x, pt.y, style.dot, 44);
+          if (state.shiftKey) {
+            toggleNodeInSelection(node.id);
+          } else {
+            selectNode(node.id);
+          }
         }
       }
-    });
-
-    g.addEventListener('dblclick', (ev) => {
-      ev.stopPropagation();
-      openInlineRename(node);
     });
 
     g.addEventListener('contextmenu', (ev) => {
@@ -2259,6 +2270,11 @@ elBtnFoldSubtree.addEventListener('click', () => {
   if (selectedNodeId) toggleFoldNode(selectedNodeId);
 });
 elBtnDeleteNode.addEventListener('click', () => void handleDeleteSelectedNode());
+elBtnRenameNode.addEventListener('click', () => {
+  if (!currentGraph || !selectedNodeId) return;
+  const node = currentGraph.nodes.find((n) => n.id === selectedNodeId);
+  if (node) openInlineRename(node);
+});
 elBtnOpenLinkedFile.addEventListener('click', () => void handleOpenLinkedFile());
 
 elBtnToggleEditNote.addEventListener('click', () => {
@@ -2564,7 +2580,7 @@ window.addEventListener('keydown', (ev) => {
     elSearchInput.focus();
   } else if (ev.key === 'f' || ev.key === 'F' || ev.key === '0') {
     fitToView();
-  } else if ((ev.key === 'Delete' || ev.key === 'Backspace') && selectedNodeIds.size > 0) {
+  } else if (ev.key === 'Delete' && selectedNodeIds.size > 0) {
     ev.preventDefault();
     if (selectedNodeIds.size > 1) {
       void handleBatchDelete();

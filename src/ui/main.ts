@@ -60,6 +60,7 @@ interface ToolStructuredPayload {
   filePath?: string;
   files?: DiscoveredFile[];
   highlightNodeId?: string;
+  highlightNodeIds?: string[];
   toast?: string;
   message?: string;
   changed?: boolean;
@@ -1616,7 +1617,14 @@ function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldF
     renderProgressAndStatusBar();
     renderRecentFiles();
 
-    if (payload.highlightNodeId) {
+    if (Array.isArray(payload.highlightNodeIds) && payload.highlightNodeIds.length > 0) {
+      selectedNodeIds = new Set(payload.highlightNodeIds);
+      selectedNodeId =
+        payload.highlightNodeIds.length === 1 ? payload.highlightNodeIds[0] : null;
+      for (const id of payload.highlightNodeIds.slice(0, 8)) {
+        triggerNodePop(id, '#10b981');
+      }
+    } else if (payload.highlightNodeId) {
       selectedNodeId = payload.highlightNodeId;
       selectedNodeIds = new Set([payload.highlightNodeId]);
     }

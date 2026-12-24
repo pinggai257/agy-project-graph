@@ -959,6 +959,113 @@ export function updateNodeInPrg(
   return { doc, updatedNode };
 }
 
+export function batchUpdateNodeStatusesInPrg(
+  filePath: string,
+  items: { nodeTextOrId: string; status: StatusPreset }[],
+  autoLayout = false,
+): { doc: GraphDocument; updatedNodes: GraphNode[] } {
+  if (items.length === 0) {
+    throw new Error('At least one node update item is required.');
+  }
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const targetUuids: string[] = [];
+  for (const item of items) {
+    const targetIdx = findTargetNodeIndex(stage, item.nodeTextOrId);
+    const nodeObj = stage[targetIdx];
+    const [r, g, b, a] = COLOR_PRESETS[item.status] ?? COLOR_PRESETS.default;
+    nodeObj.color = { _: 'Color', r, g, b, a };
+    const uid = typeof nodeObj.uuid === 'string' && nodeObj.uuid ? nodeObj.uuid : `stage-${targetIdx}`;
+    targetUuids.push(uid);
+  }
+
+  if (autoLayout) {
+    layoutStageInPlace(stage);
+  }
+
+  writePrgArchive(resolved, stage, archive, true);
+  const doc = loadGraphDocument(resolved);
+  const idSet = new Set(targetUuids);
+  const updatedNodes = doc.nodes.filter((n) => idSet.has(n.id));
+  return { doc, updatedNodes };
+}
+
+export function batchAddChildNodesInPrg(
+  filePath: string,
+  items: {
+    parent: string;
+    text: string;
+    status?: StatusPreset;
+    detailsText?: string;
+    edgeText?: string;
+  }[],
+): { doc: GraphDocument; createdNodes: GraphNode[] } {
+  if (items.length === 0) {
+    throw new Error('At least one child node item is required.');
+  }
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const createdUuids: string[] = [];
+  for (const item of items) {
+    const parentIdx = findTargetNodeIndex(stage, item.parent);
+    const cleanText = item.text.trim();
+    if (!cleanText) throw new Error('Child node text must not be empty.');
+    const status = item.status ?? 'default';
+    const [r, g, b, a] = COLOR_PRESETS[status] ?? COLOR_PRESETS.default;
+    const est = estimateNodeSize(cleanText);
+    const newUuid = crypto.randomUUID();
+    const newIdx = stage.length;
+
+    stage.push({
+      _: 'TextNode',
+      details: item.detailsText ? textToSlateDetails(item.detailsText) : [],
+      uuid: newUuid,
+      text: cleanText,
+      collisionBox: {
+        _: 'CollisionBox',
+        shapes: [
+          {
+            _: 'Rectangle',
+            location: { _: 'Vector', x: 0, y: 0 },
+            size: { _: 'Vector', x: est.width, y: est.height },
+          },
+        ],
+      },
+      color: { _: 'Color', r, g, b, a },
+      fontScaleLevel: 0,
+      sizeAdjust: 'auto',
+    });
+
+    stage.push({
+      _: 'LineEdge',
+      associationList: [{ $: `/${parentIdx}` }, { $: `/${newIdx}` }],
+      color: { _: 'Color', r: 0, g: 0, b: 0, a: 0 },
+      targetRectangleRate: { _: 'Vector', x: 0.01, y: 0.5 },
+      sourceRectangleRate: { _: 'Vector', x: 0.99, y: 0.5 },
+      uuid: crypto.randomUUID(),
+      text: item.edgeText ?? '',
+      lineType: 'solid',
+    });
+
+    createdUuids.push(newUuid);
+  }
+
+  layoutStageInPlace(stage);
+  writePrgArchive(resolved, stage, archive, true);
+  const doc = loadGraphDocument(resolved);
+  const idSet = new Set(createdUuids);
+  const createdNodes = doc.nodes.filter((n) => idSet.has(n.id));
+  return { doc, createdNodes };
+}
+
 export function addChildNodeInPrg(
   filePath: string,
   parentTextOrId: string,

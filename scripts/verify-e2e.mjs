@@ -215,6 +215,33 @@ try {
   assert.ok(pgRes.structuredContent.graph.nodeCount >= 18, 'Expected onboarding playground nodes');
   console.log(`[e2e] app_open_playground(reset=true) OK (${pgRes.structuredContent.graph.nodeCount} nodes)`);
 
+  // 12. Test batch update_node_status + batch add_child_node (single canvas render!)
+  const pgNodes = pgRes.structuredContent.graph.nodes;
+  const batchStatusRes = await client.callTool({
+    name: 'update_node_status',
+    arguments: {
+      prg_path: testPrg,
+      updates: [
+        { node_text_or_id: openStruct.graph.nodes[0].id, status: 'done' },
+        { node_text_or_id: openStruct.graph.nodes[1].id, status: 'done' },
+      ],
+    },
+  });
+  assert.ok(!batchStatusRes.isError, 'batch update_node_status failed');
+  assert.equal(batchStatusRes.structuredContent.highlightNodeIds.length, 2);
+  const batchAddRes = await client.callTool({
+    name: 'add_child_node',
+    arguments: {
+      prg_path: testPrg,
+      parent: openStruct.graph.nodes[0].id,
+      texts: ['批量子节点 A', '批量子节点 B'],
+      status: 'active',
+    },
+  });
+  assert.ok(!batchAddRes.isError, 'batch add_child_node failed');
+  assert.equal(batchAddRes.structuredContent.highlightNodeIds.length, 2);
+  console.log(`[e2e] batch update_node_status + batch add_child_node OK (single call)`);
+
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);
 } finally {

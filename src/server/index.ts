@@ -14,8 +14,10 @@ import {
   addChildNodeInPrg,
   addEdgeInPrg,
   autoLayoutPrg,
+  batchAddChildNodesInPrg,
   batchDeleteNodesInPrg,
   batchUpdateNodesInPrg,
+  batchUpdateNodeStatusesInPrg,
   bladeCutInPrg,
   createNewPrg,
   deleteEdgesInPrg,
@@ -351,7 +353,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         name: 'update_node_status',
         title: 'Update Project Graph Node Status',
         description:
-          'Update the semantic status color of a node in a .prg file (with automatic .bak backup) and refresh the canvas view.',
+          'Update the semantic status color of ONE or MULTIPLE nodes in a .prg file (with automatic .bak backup) and refresh the canvas ONCE. Whenever updating multiple nodes in the same turn, ALWAYS batch them into a SINGLE call using `node_text_or_ids` (same status) or `updates` (per-node statuses) instead of calling this tool repeatedly.',
         inputSchema: {
           type: 'object',
           properties: {
@@ -361,19 +363,35 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             node_text_or_id: {
               type: 'string',
-              description: 'Exact node UUID, exact text, or unique substring of the node to update.',
+              description: 'Single mode: exact node UUID, exact text, or unique substring.',
+            },
+            node_text_or_ids: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Batch mode (same status): list of node UUIDs, exact texts, or unique substrings to update together in one call.',
             },
             status: {
               type: 'string',
               enum: VALID_STATUSES,
-              description: 'Semantic status color preset.',
+              description: 'Semantic status color preset (used with node_text_or_id or node_text_or_ids).',
+            },
+            updates: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  node_text_or_id: { type: 'string' },
+                  status: { type: 'string', enum: VALID_STATUSES },
+                },
+                required: ['node_text_or_id', 'status'],
+              },
+              description: 'Batch mode (mixed statuses): list of { node_text_or_id, status } pairs to apply in one atomic call.',
             },
             auto_layout: {
               type: 'boolean',
               description: 'Optional: re-layout the graph after updating. Default false (preserves existing node coordinates).',
             },
           },
-          required: ['node_text_or_id', 'status'],
         },
         _meta: {
           ui: {
@@ -386,7 +404,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
         name: 'add_child_node',
         title: 'Add Project Graph Child Node',
         description:
-          'Add a new child node under an existing parent node in a .prg file, auto-layout cleanly without overlaps (with .bak backup), and refresh the canvas.',
+          'Add ONE or MULTIPLE child nodes in a .prg file, auto-layout cleanly without overlaps (with .bak backup), and refresh the canvas ONCE. When adding multiple children in one turn, ALWAYS batch them into a SINGLE call via `texts` (same parent) or `items` (per-child parent/status).',
         inputSchema: {
           type: 'object',
           properties: {
@@ -396,11 +414,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             parent: {
               type: 'string',
-              description: 'Parent node UUID, exact text, or unique substring.',
+              description: 'Parent node UUID, exact text, or unique substring (used with `text` or `texts`).',
             },
             text: {
               type: 'string',
-              description: 'Text label of the new child node.',
+              description: 'Single mode: text label of the new child node.',
+            },
+            texts: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Batch mode (same parent): list of child node labels to create in one call.',
             },
             status: {
               type: 'string',
@@ -415,8 +438,22 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               type: 'string',
               description: 'Optional label on the connecting edge.',
             },
+            items: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  parent: { type: 'string' },
+                  text: { type: 'string' },
+                  status: { type: 'string', enum: VALID_STATUSES },
+                  details: { type: 'string' },
+                  edge_text: { type: 'string' },
+                },
+                required: ['parent', 'text'],
+              },
+              description: 'Batch mode (mixed parents/statuses): list of child nodes to add in one atomic call.',
+            },
           },
-          required: ['parent', 'text'],
         },
         _meta: {
           ui: {
@@ -716,26 +753,59 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'update_node_status') {
       const resolved = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
       if (!resolved) throw new Error('No .prg file specified or previously opened.');
-      const target = String(args.node_text_or_id ?? '').trim();
-      if (!target) throw new Error('node_text_or_id is required.');
-      const status = assertStatus(args.status);
       const autoLayout = Boolean(args.auto_layout);
 
+      const batchItems: { nodeTextOrId: string; status: StatusPreset }[] = [];
+      if (Array.isArray(args.updates) && args.updates.length > 0) {
+        for (const u of args.updates as Record<string, unknown>[]) {
+          const target = String(u?.node_text_or_id ?? '').trim();
+          if (!target) throw new Error('Each item in updates requires node_text_or_id.');
+          batchItems.push({ nodeTextOrId: target, status: assertStatus(u?.status) });
+        }
+      } else if (Array.isArray(args.node_text_or_ids) && args.node_text_or_ids.length > 0) {
+        const status = assertStatus(args.status);
+        for (const rawTarget of args.node_text_or_ids) {
+          const target = String(rawTarget ?? '').trim();
+          if (target) batchItems.push({ nodeTextOrId: target, status });
+        }
+      } else {
+        const target = String(args.node_text_or_id ?? '').trim();
+        if (!target) throw new Error('Provide node_text_or_id, node_text_or_ids, or updates.');
+        batchItems.push({ nodeTextOrId: target, status: assertStatus(args.status) });
+      }
+
       rememberPrgPath(resolved);
-      const { doc, updatedNode } = updateNodeInPrg(resolved, target, {
-        status,
-        autoLayout,
-      });
+      if (batchItems.length === 1) {
+        const { doc, updatedNode } = updateNodeInPrg(resolved, batchItems[0].nodeTextOrId, {
+          status: batchItems[0].status,
+          autoLayout,
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Updated node "${updatedNode.text}" (${updatedNode.id}) to status [${batchItems[0].status}] in ${doc.fileName} (backup saved to ${doc.fileName}.bak).`,
+            },
+          ],
+          structuredContent: buildGraphStructuredPayload(doc, {
+            highlightNodeId: updatedNode.id,
+            toast: `已将「${updatedNode.text}」状态更新为 ${batchItems[0].status}`,
+          }),
+        };
+      }
+
+      const { doc, updatedNodes } = batchUpdateNodeStatusesInPrg(resolved, batchItems, autoLayout);
+      const summary = updatedNodes.map((n) => `"${n.text}" [${n.status}]`).join(', ');
       return {
         content: [
           {
             type: 'text',
-            text: `Updated node "${updatedNode.text}" (${updatedNode.id}) to status [${status}] in ${doc.fileName} (backup saved to ${doc.fileName}.bak).`,
+            text: `Batch updated ${updatedNodes.length} nodes in ${doc.fileName}: ${summary} (backup saved to ${doc.fileName}.bak).`,
           },
         ],
         structuredContent: buildGraphStructuredPayload(doc, {
-          highlightNodeId: updatedNode.id,
-          toast: `已将「${updatedNode.text}」状态更新为 ${status}`,
+          highlightNodeIds: updatedNodes.map((n) => n.id),
+          toast: `已一次批量更新 ${updatedNodes.length} 个节点状态`,
         }),
       };
     }
@@ -743,33 +813,87 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'add_child_node') {
       const resolved = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
       if (!resolved) throw new Error('No .prg file specified or previously opened.');
-      const parent = String(args.parent ?? '').trim();
-      const text = String(args.text ?? '').trim();
-      if (!parent) throw new Error('parent is required.');
-      if (!text) throw new Error('text is required.');
-      const status: StatusPreset = args.status !== undefined ? assertStatus(args.status) : 'default';
-      const details = typeof args.details === 'string' ? args.details : undefined;
-      const edgeText = typeof args.edge_text === 'string' ? args.edge_text : '';
+
+      const batchItems: {
+        parent: string;
+        text: string;
+        status?: StatusPreset;
+        detailsText?: string;
+        edgeText?: string;
+      }[] = [];
+
+      if (Array.isArray(args.items) && args.items.length > 0) {
+        for (const it of args.items as Record<string, unknown>[]) {
+          const parent = String(it?.parent ?? '').trim();
+          const text = String(it?.text ?? '').trim();
+          if (!parent || !text) throw new Error('Each item in items requires parent and text.');
+          batchItems.push({
+            parent,
+            text,
+            status: it.status !== undefined ? assertStatus(it.status) : 'default',
+            detailsText: typeof it.details === 'string' ? it.details : undefined,
+            edgeText: typeof it.edge_text === 'string' ? it.edge_text : '',
+          });
+        }
+      } else if (Array.isArray(args.texts) && args.texts.length > 0) {
+        const parent = String(args.parent ?? '').trim();
+        if (!parent) throw new Error('parent is required when using texts.');
+        const status: StatusPreset = args.status !== undefined ? assertStatus(args.status) : 'default';
+        for (const rawText of args.texts) {
+          const text = String(rawText ?? '').trim();
+          if (text) batchItems.push({ parent, text, status });
+        }
+      } else {
+        const parent = String(args.parent ?? '').trim();
+        const text = String(args.text ?? '').trim();
+        if (!parent) throw new Error('parent is required.');
+        if (!text) throw new Error('text is required.');
+        const status: StatusPreset = args.status !== undefined ? assertStatus(args.status) : 'default';
+        batchItems.push({
+          parent,
+          text,
+          status,
+          detailsText: typeof args.details === 'string' ? args.details : undefined,
+          edgeText: typeof args.edge_text === 'string' ? args.edge_text : '',
+        });
+      }
 
       rememberPrgPath(resolved);
-      const { doc, createdNode, parentNode } = addChildNodeInPrg(
-        resolved,
-        parent,
-        text,
-        status,
-        details,
-        edgeText,
-      );
+      if (batchItems.length === 1) {
+        const it = batchItems[0];
+        const { doc, createdNode, parentNode } = addChildNodeInPrg(
+          resolved,
+          it.parent,
+          it.text,
+          it.status ?? 'default',
+          it.detailsText,
+          it.edgeText ?? '',
+        );
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Added child node "${createdNode.text}" [${it.status ?? 'default'}] under "${parentNode.text}" in ${doc.fileName} and auto-laid out ${doc.nodeCount} nodes (backup saved to ${doc.fileName}.bak).`,
+            },
+          ],
+          structuredContent: buildGraphStructuredPayload(doc, {
+            highlightNodeId: createdNode.id,
+            toast: `已新增子节点「${createdNode.text}」并自动重排`,
+          }),
+        };
+      }
+
+      const { doc, createdNodes } = batchAddChildNodesInPrg(resolved, batchItems);
       return {
         content: [
           {
             type: 'text',
-            text: `Added child node "${createdNode.text}" [${status}] under "${parentNode.text}" in ${doc.fileName} and auto-laid out ${doc.nodeCount} nodes (backup saved to ${doc.fileName}.bak).`,
+            text: `Batch added ${createdNodes.length} child nodes in ${doc.fileName} and auto-laid out ${doc.nodeCount} nodes (backup saved to ${doc.fileName}.bak).`,
           },
         ],
         structuredContent: buildGraphStructuredPayload(doc, {
-          highlightNodeId: createdNode.id,
-          toast: `已新增子节点「${createdNode.text}」并自动重排`,
+          highlightNodeIds: createdNodes.map((n) => n.id),
+          toast: `已一次新增 ${createdNodes.length} 个子节点并自动重排`,
         }),
       };
     }

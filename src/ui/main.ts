@@ -609,9 +609,11 @@ function applyTransformNow(): void {
     'transform',
     `translate(${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}) scale(${cam.scale.toFixed(4)})`,
   );
-  const gridStep = Math.max(14, Math.min(56, 28 * cam.scale));
-  elStageWrap.style.backgroundSize = `${gridStep.toFixed(1)}px ${gridStep.toFixed(1)}px`;
-  elStageWrap.style.backgroundPosition = `${(cam.x % gridStep).toFixed(1)}px ${(cam.y % gridStep).toFixed(1)}px`;
+  if (!isInlineView) {
+    const gridStep = Math.max(14, Math.min(56, 28 * cam.scale));
+    elStageWrap.style.backgroundSize = `${gridStep.toFixed(1)}px ${gridStep.toFixed(1)}px`;
+    elStageWrap.style.backgroundPosition = `${(cam.x % gridStep).toFixed(1)}px ${(cam.y % gridStep).toFixed(1)}px`;
+  }
   elZoomLabel.textContent = `${Math.round(cam.scale * 100)}%`;
 }
 
@@ -2817,6 +2819,10 @@ app.ontoolcancelled = () => {
 
 app.onhostcontextchanged = (ctx) => {
   applyTheme(ctx.theme, ctx.styles?.variables);
+  const dims = ctx.containerDimensions;
+  if (dims && 'maxHeight' in dims && dims.maxHeight) {
+    isInlineView = true;
+  }
 };
 
 async function boot(): Promise<void> {

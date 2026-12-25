@@ -26,12 +26,14 @@ fs.copyFileSync(builtHtml, appHtml);
 
 fs.mkdirSync(path.join(targetDir, 'dist'), { recursive: true });
 fs.mkdirSync(path.join(targetDir, 'assets'), { recursive: true });
+fs.mkdirSync(path.join(targetDir, 'rules'), { recursive: true });
 
 const copies = [
   [path.join(rootDir, 'plugin', 'plugin.json'), path.join(targetDir, 'plugin.json')],
   [path.join(rootDir, 'plugin', 'mcp_config.json'), path.join(targetDir, 'mcp_config.json')],
   [path.join(rootDir, 'plugin', 'assets', 'logo.svg'), path.join(targetDir, 'assets', 'logo.svg')],
   [path.join(rootDir, 'plugin', 'assets', 'welcome-playground.prg'), path.join(targetDir, 'assets', 'welcome-playground.prg')],
+  [path.join(rootDir, 'plugin', 'rules', 'AGENTS.md'), path.join(targetDir, 'rules', 'AGENTS.md')],
   [path.join(rootDir, 'README.md'), path.join(targetDir, 'README.md')],
   [serverJs, path.join(targetDir, 'dist', 'server.mjs')],
   [appHtml, path.join(targetDir, 'dist', 'app.html')],

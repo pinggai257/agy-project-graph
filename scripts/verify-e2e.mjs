@@ -242,6 +242,21 @@ try {
   assert.equal(batchAddRes.structuredContent.highlightNodeIds.length, 2);
   console.log(`[e2e] batch update_node_status + batch add_child_node OK (single call)`);
 
+  // 13. Test superseded inline view auto-sleep detection via viewEpoch
+  const oldEpoch = openStruct.viewEpoch;
+  assert.ok(typeof oldEpoch === 'number' && oldEpoch >= 1, 'viewEpoch missing on open_graph');
+  const sleepPollRes = await client.callTool({
+    name: 'app_poll_changes',
+    arguments: {
+      prg_path: testPrg,
+      last_mtime_ms: 0,
+      view_epoch: oldEpoch,
+    },
+  });
+  assert.ok(!sleepPollRes.isError, 'app_poll_changes failed');
+  assert.equal(sleepPollRes.structuredContent.superseded, true, 'Expected older viewEpoch to be superseded');
+  console.log(`[e2e] superseded inline view auto-sleep detection OK (epoch ${oldEpoch} < ${sleepPollRes.structuredContent.latestViewEpoch})`);
+
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);
 } finally {

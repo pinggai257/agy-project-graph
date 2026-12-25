@@ -64,6 +64,9 @@ interface ToolStructuredPayload {
   toast?: string;
   message?: string;
   changed?: boolean;
+  viewEpoch?: number;
+  superseded?: boolean;
+  latestViewEpoch?: number;
 }
 
 const STATUS_META: Record<StatusPreset, { label: string; short: string; rgb: string; dot: string }> = {
@@ -116,8 +119,11 @@ const elEdgesLayer = document.getElementById('edges-layer') as unknown as SVGGEl
 const elNodesLayer = document.getElementById('nodes-layer') as unknown as SVGGElement;
 const elConnectPreview = document.getElementById('connect-preview') as unknown as SVGPathElement;
 const elMarqueeBox = document.getElementById('marquee-box') as HTMLDivElement;
-const elGridPattern = document.getElementById('pg-grid-pattern') as unknown as SVGPatternElement;
 const elFxCanvas = document.getElementById('fx-canvas') as HTMLCanvasElement;
+const elSleepOverlay = document.getElementById('sleep-overlay') as HTMLDivElement;
+const elSleepTitle = document.getElementById('sleep-title') as HTMLElement;
+const elSleepDesc = document.getElementById('sleep-desc') as HTMLSpanElement;
+const elBtnWakeCanvas = document.getElementById('btn-wake-canvas') as HTMLButtonElement;
 
 const elRadialWheel = document.getElementById('radial-wheel') as HTMLDivElement;
 const elRadialCenterLabel = document.getElementById('radial-center-label') as HTMLDivElement;
@@ -200,6 +206,12 @@ let lastShakeNodeId: string | null = null;
 let lastNodeClick: { nodeId: string; time: number } | null = null;
 let spacePressed = false;
 let hasAttachedContext = false;
+let isInlineView = false;
+let myViewEpoch: number | undefined = undefined;
+let isSleeping = false;
+let liveSyncTimer: number | null = null;
+let transformRaf: number | null = null;
+let fxCanvasSized = false;
 
 // Host capabilities
 let canMessage = false;
@@ -303,16 +315,34 @@ const fxAnchor: FxAnchor = { x: 0, y: 0, active: false };
 let fxRaf: number | null = null;
 
 function resizeFxCanvas(): void {
+  if (fxMode !== 'rich' || isSleeping) return;
   const rect = elStageWrap.getBoundingClientRect();
+  if (rect.width < 10 || rect.height < 10) return;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   elFxCanvas.width = Math.max(1, Math.floor(rect.width * dpr));
   elFxCanvas.height = Math.max(1, Math.floor(rect.height * dpr));
   const ctx = elFxCanvas.getContext('2d');
   if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fxCanvasSized = true;
+}
+
+function releaseFxCanvas(): void {
+  if (fxRaf !== null) {
+    cancelAnimationFrame(fxRaf);
+    fxRaf = null;
+  }
+  fxRipples.length = 0;
+  fxParticles.length = 0;
+  fxTrail.length = 0;
+  fxAnchor.active = false;
+  elFxCanvas.width = 1;
+  elFxCanvas.height = 1;
+  fxCanvasSized = false;
 }
 
 function scheduleFxLoop(): void {
-  if (fxMode !== 'rich' || fxRaf !== null) return;
+  if (fxMode !== 'rich' || isSleeping || fxRaf !== null) return;
+  if (!fxCanvasSized) resizeFxCanvas();
   fxRaf = requestAnimationFrame(tickFx);
 }
 
@@ -487,14 +517,10 @@ function setFxMode(mode: FxMode): void {
   if (mode === 'rich') {
     elFxModeIcon.textContent = '✨';
     elFxModeLabel.textContent = '灵动';
-    resizeFxCanvas();
   } else {
     elFxModeIcon.textContent = '⚡';
     elFxModeLabel.textContent = '极简';
-    fxRipples.length = 0;
-    fxParticles.length = 0;
-    fxTrail.length = 0;
-    fxAnchor.active = false;
+    releaseFxCanvas();
     stopInertia();
   }
 }
@@ -577,19 +603,55 @@ function updateCapabilitiesUI(): void {
 // =============================================================================
 // Camera & Geometry
 // =============================================================================
-function updateTransform(): void {
+function applyTransformNow(): void {
+  transformRaf = null;
   elViewport.setAttribute(
     'transform',
     `translate(${cam.x.toFixed(2)}, ${cam.y.toFixed(2)}) scale(${cam.scale.toFixed(4)})`,
   );
-  const gridStep = Math.max(12, 28 * cam.scale);
-  elGridPattern.setAttribute('width', gridStep.toFixed(2));
-  elGridPattern.setAttribute('height', gridStep.toFixed(2));
-  elGridPattern.setAttribute(
-    'patternTransform',
-    `translate(${(cam.x % gridStep).toFixed(2)}, ${(cam.y % gridStep).toFixed(2)})`,
-  );
+  const gridStep = Math.max(14, Math.min(56, 28 * cam.scale));
+  elStageWrap.style.backgroundSize = `${gridStep.toFixed(1)}px ${gridStep.toFixed(1)}px`;
+  elStageWrap.style.backgroundPosition = `${(cam.x % gridStep).toFixed(1)}px ${(cam.y % gridStep).toFixed(1)}px`;
   elZoomLabel.textContent = `${Math.round(cam.scale * 100)}%`;
+}
+
+function updateTransform(): void {
+  if (transformRaf !== null) return;
+  transformRaf = requestAnimationFrame(applyTransformNow);
+}
+
+function enterSleepMode(): void {
+  if (isSleeping) return;
+  isSleeping = true;
+  if (liveSyncTimer !== null) {
+    window.clearInterval(liveSyncTimer);
+    liveSyncTimer = null;
+  }
+  stopInertia();
+  releaseFxCanvas();
+  closeRadialWheel();
+  closeInlineRename();
+  elNodePanel.classList.add('hidden');
+  elMultiBar.classList.add('hidden');
+  // Free SVG DOM nodes so Chromium drops all layout & paint layers for historical cards
+  elEdgesLayer.innerHTML = '';
+  elNodesLayer.innerHTML = '';
+  renderedEdgeGeoms = [];
+
+  if (currentGraph) {
+    elSleepTitle.textContent = `${currentGraph.fileName}（历史快照已休眠）`;
+    elSleepDesc.textContent = `${currentGraph.nodeCount} 个节点 · 已有更新的画布，已释放渲染与轮询资源`;
+  }
+  elSleepOverlay.classList.remove('hidden');
+}
+
+function wakeFromSleep(): void {
+  if (!isSleeping) return;
+  isSleeping = false;
+  elSleepOverlay.classList.add('hidden');
+  if (currentGraph) {
+    void loadGraphFromServer(currentGraph.filePath, false);
+  }
 }
 
 function fitToView(padding = 60): void {
@@ -1570,6 +1632,13 @@ async function callTool<T = ToolStructuredPayload>(
 
 function applyPayload(payload: ToolStructuredPayload | undefined | null, shouldFit = false): void {
   if (!payload) return;
+  if (typeof payload.viewEpoch === 'number') {
+    myViewEpoch = payload.viewEpoch;
+  }
+  if (isSleeping && payload.graph) {
+    isSleeping = false;
+    elSleepOverlay.classList.add('hidden');
+  }
   if (Array.isArray(payload.files)) {
     discoveredFiles = payload.files;
     renderRecentFiles();
@@ -2206,8 +2275,10 @@ async function handleAdvanceNode(inNewConversation: boolean): Promise<void> {
 }
 
 function startLiveSync(): void {
-  window.setInterval(async () => {
+  if (liveSyncTimer !== null) return;
+  liveSyncTimer = window.setInterval(async () => {
     if (
+      isSleeping ||
       !currentGraph ||
       pollInFlight ||
       isBusy ||
@@ -2222,7 +2293,12 @@ function startLiveSync(): void {
       const { data } = await callTool('app_poll_changes', {
         prg_path: currentGraph.filePath,
         last_mtime_ms: currentGraph.mtimeMs,
+        ...(isInlineView && myViewEpoch !== undefined ? { view_epoch: myViewEpoch } : {}),
       });
+      if (isInlineView && data?.superseded) {
+        enterSleepMode();
+        return;
+      }
       if (data?.changed && data.graph) {
         applyPayload(data, false);
         showToast('检测到 .prg 更新，已自动同步画布', 1800);
@@ -2238,6 +2314,8 @@ function startLiveSync(): void {
 // =============================================================================
 // DOM Event Wiring
 // =============================================================================
+elBtnWakeCanvas.addEventListener('click', () => wakeFromSleep());
+
 elBtnFxMode.addEventListener('click', () => {
   const next: FxMode = fxMode === 'rich' ? 'lite' : 'rich';
   setFxMode(next);
@@ -2699,8 +2777,8 @@ window.addEventListener('keyup', (ev) => {
 });
 
 window.addEventListener('resize', () => {
-  resizeFxCanvas();
-  if (currentGraph && !hasFittedOnce) {
+  if (fxCanvasSized) resizeFxCanvas();
+  if (currentGraph && !hasFittedOnce && !isSleeping) {
     fitToView();
   }
 });
@@ -2743,11 +2821,13 @@ app.onhostcontextchanged = (ctx) => {
 
 async function boot(): Promise<void> {
   setFxMode(fxMode);
-  resizeFxCanvas();
   try {
     await app.connect();
     const ctx = app.getHostContext();
     applyTheme(ctx?.theme, ctx?.styles?.variables);
+    // Antigravity sets containerDimensions.maxHeight only on inline chat cards (not aux_pane / global)
+    const dims = ctx?.containerDimensions;
+    isInlineView = Boolean(dims && 'maxHeight' in dims && dims.maxHeight);
     updateCapabilitiesUI();
     startLiveSync();
 

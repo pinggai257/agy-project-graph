@@ -55,6 +55,9 @@ const DATA_DIR =
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PLAYGROUND_FILE = path.join(DATA_DIR, 'welcome-playground.prg');
 
+// Monotonic counter bumped whenever a new canvas view is rendered so older inline cards can auto-sleep
+let latestViewEpoch = 0;
+
 function findPlaygroundTemplate(): string | null {
   const candidates = [
     path.resolve(__dirname, '..', 'assets', 'welcome-playground.prg'),
@@ -537,12 +540,13 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
       },
       {
         name: 'app_poll_changes',
-        description: 'App-only: check if the .prg file changed on disk and return updated graph if needed.',
+        description: 'App-only: check if the .prg file changed on disk or if a newer canvas view superseded this one.',
         inputSchema: {
           type: 'object',
           properties: {
             prg_path: { type: 'string' },
             last_mtime_ms: { type: 'number' },
+            view_epoch: { type: 'number' },
           },
           required: ['prg_path', 'last_mtime_ms'],
         },
@@ -744,9 +748,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
       rememberPrgPath(resolved);
       const doc = loadGraphDocument(resolved);
+      latestViewEpoch++;
       return {
         content: [{ type: 'text', text: summarizeGraphForModel(doc) }],
-        structuredContent: buildGraphStructuredPayload(doc),
+        structuredContent: buildGraphStructuredPayload(doc, { viewEpoch: latestViewEpoch }),
       };
     }
 
@@ -775,6 +780,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       rememberPrgPath(resolved);
+      latestViewEpoch++;
       if (batchItems.length === 1) {
         const { doc, updatedNode } = updateNodeInPrg(resolved, batchItems[0].nodeTextOrId, {
           status: batchItems[0].status,
@@ -788,6 +794,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             },
           ],
           structuredContent: buildGraphStructuredPayload(doc, {
+            viewEpoch: latestViewEpoch,
             highlightNodeId: updatedNode.id,
             toast: `已将「${updatedNode.text}」状态更新为 ${batchItems[0].status}`,
           }),
@@ -804,6 +811,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           },
         ],
         structuredContent: buildGraphStructuredPayload(doc, {
+          viewEpoch: latestViewEpoch,
           highlightNodeIds: updatedNodes.map((n) => n.id),
           toast: `已一次批量更新 ${updatedNodes.length} 个节点状态`,
         }),
@@ -859,6 +867,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       }
 
       rememberPrgPath(resolved);
+      latestViewEpoch++;
       if (batchItems.length === 1) {
         const it = batchItems[0];
         const { doc, createdNode, parentNode } = addChildNodeInPrg(
@@ -877,6 +886,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             },
           ],
           structuredContent: buildGraphStructuredPayload(doc, {
+            viewEpoch: latestViewEpoch,
             highlightNodeId: createdNode.id,
             toast: `已新增子节点「${createdNode.text}」并自动重排`,
           }),
@@ -892,6 +902,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
           },
         ],
         structuredContent: buildGraphStructuredPayload(doc, {
+          viewEpoch: latestViewEpoch,
           highlightNodeIds: createdNodes.map((n) => n.id),
           toast: `已一次新增 ${createdNodes.length} 个子节点并自动重排`,
         }),
@@ -973,23 +984,37 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'app_poll_changes') {
       const prgPath = typeof args.prg_path === 'string' ? path.resolve(args.prg_path) : '';
       const lastMtime = typeof args.last_mtime_ms === 'number' ? args.last_mtime_ms : 0;
+      const viewEpoch = typeof args.view_epoch === 'number' ? args.view_epoch : undefined;
+      const superseded = viewEpoch !== undefined && viewEpoch < latestViewEpoch;
+
+      if (superseded) {
+        return {
+          content: [{ type: 'text', text: 'superseded' }],
+          structuredContent: { changed: false, superseded: true, latestViewEpoch },
+        };
+      }
       if (!prgPath || !fs.existsSync(prgPath)) {
         return {
           content: [{ type: 'text', text: 'unchanged' }],
-          structuredContent: { changed: false },
+          structuredContent: { changed: false, superseded: false, latestViewEpoch },
         };
       }
       const st = fs.statSync(prgPath);
       if (Math.abs(st.mtimeMs - lastMtime) < 1) {
         return {
           content: [{ type: 'text', text: 'unchanged' }],
-          structuredContent: { changed: false },
+          structuredContent: { changed: false, superseded: false, latestViewEpoch },
         };
       }
       const doc = loadGraphDocument(prgPath);
       return {
         content: [{ type: 'text', text: 'changed' }],
-        structuredContent: { changed: true, ...buildGraphStructuredPayload(doc, undefined, true) },
+        structuredContent: {
+          changed: true,
+          superseded: false,
+          latestViewEpoch,
+          ...buildGraphStructuredPayload(doc, undefined, true),
+        },
       };
     }
 

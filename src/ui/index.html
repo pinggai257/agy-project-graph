@@ -129,9 +129,6 @@
       <main id="stage-wrap" class="pg-stage-wrap">
         <svg id="canvas-svg" class="pg-svg" xmlns="http://www.w3.org/2000/svg">
           <defs>
-            <pattern id="pg-grid-pattern" width="28" height="28" patternUnits="userSpaceOnUse">
-              <circle cx="1.5" cy="1.5" r="1" class="pg-grid-dot" />
-            </pattern>
             <marker
               id="pg-arrow"
               viewBox="0 0 10 10"
@@ -155,13 +152,26 @@
               <path d="M 1 1.5 L 9 5 L 1 8.5 z" class="pg-arrow-head-active" />
             </marker>
           </defs>
-          <rect id="grid-bg" width="100%" height="100%" fill="url(#pg-grid-pattern)" />
           <g id="viewport">
             <g id="edges-layer"></g>
             <g id="nodes-layer"></g>
             <path id="connect-preview" class="pg-connect-preview hidden" marker-end="url(#pg-arrow-active)" />
           </g>
         </svg>
+
+        <!-- Auto-Sleep Overlay for Superseded Inline Cards (frees SVG & Canvas GPU memory) -->
+        <div id="sleep-overlay" class="pg-sleep-overlay hidden">
+          <div class="pg-sleep-card">
+            <div class="pg-sleep-icon">💤</div>
+            <div class="pg-sleep-text">
+              <strong id="sleep-title">历史图谱已自动休眠</strong>
+              <span id="sleep-desc">下方已有更新的画布，已释放渲染与轮询资源</span>
+            </div>
+            <button id="btn-wake-canvas" type="button" class="pg-btn pg-btn-primary pg-btn-sm">
+              唤醒画布
+            </button>
+          </div>
+        </div>
 
         <!-- Marquee Box Selection Overlay -->
         <div id="marquee-box" class="pg-marquee-box hidden"></div>

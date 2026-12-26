@@ -111,7 +111,7 @@ const tutorialTree = {
       ],
     },
     {
-      text: '⚙️ 双模式与独立建图',
+      text: '⚙️ 双模式与 Markdown + 公式',
       status: 'frozen',
       children: [
         {
@@ -119,11 +119,13 @@ const tutorialTree = {
           status: 'frozen',
         },
         {
-          text: '左上角菜单：无需桌面版也能新建 .prg',
-          status: 'default',
+          text: '**点我看 Markdown** 与 `KaTeX` 离线公式',
+          status: 'active',
+          details:
+            '### 节点备注支持完整 Markdown + 公式\n- [x] 支持 **加粗**、*斜体*、`行内代码` 与表格\n- [ ] 点这个复选框可以直接勾选并保存回 `.prg`！\n\n> 摄影测量共线条件方程示例：\n$$x - x_0 = -f \\frac{a_1(X - X_S) + b_1(Y - Y_S) + c_1(Z - Z_S)}{a_3(X - X_S) + b_3(Y - Y_S) + c_3(Z - Z_S)}$$\n\n行内公式也没问题：$E = mc^2$，在 Project Graph 官方桌面版打开时自动降级为干净纯文本，100% 无损兼容。',
         },
         {
-          text: '快捷键：/ 搜索 · F 居中 · Ctrl+Z 撤销',
+          text: '左上角菜单：一键导出 / 导入 Markdown 大纲',
           status: 'done',
         },
       ],

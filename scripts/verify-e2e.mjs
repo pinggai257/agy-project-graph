@@ -257,6 +257,25 @@ try {
   assert.equal(sleepPollRes.structuredContent.superseded, true, 'Expected older viewEpoch to be superseded');
   console.log(`[e2e] superseded inline view auto-sleep detection OK (epoch ${oldEpoch} < ${sleepPollRes.structuredContent.latestViewEpoch})`);
 
+  // 14. Test export_markdown + import_markdown round-trip
+  const expMd = await client.callTool({
+    name: 'export_markdown',
+    arguments: { prg_path: testPrg },
+  });
+  assert.ok(!expMd.isError, 'export_markdown failed');
+  assert.ok(expMd.structuredContent.markdown.includes('# '), 'Expected Markdown headings');
+  const impMd = await client.callTool({
+    name: 'import_markdown',
+    arguments: {
+      prg_path: testPrg,
+      parent: openStruct.graph.nodes[0].id,
+      markdown: '- [x] 导入已完成项\n  > 含公式 $E=mc^2$\n- [ ] 导入进行中项',
+    },
+  });
+  assert.ok(!impMd.isError, 'import_markdown failed');
+  assert.equal(impMd.structuredContent.highlightNodeIds.length, 2);
+  console.log(`[e2e] export_markdown + import_markdown OK`);
+
   // Emit testPrg path so caller can also run prg_helper.py inspect on it
   console.log(`E2E_OUTPUT_PRG=${testPrg}`);
 } finally {

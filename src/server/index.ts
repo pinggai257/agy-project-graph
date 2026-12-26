@@ -22,6 +22,8 @@ import {
   createNewPrg,
   deleteEdgesInPrg,
   deleteNodeInPrg,
+  exportGraphToMarkdown,
+  importMarkdownIntoPrg,
   loadGraphDocument,
   moveNodeInPrg,
   summarizeGraphForModel,
@@ -274,7 +276,7 @@ function assertStatus(status: unknown): StatusPreset {
 const server = new Server(
   {
     name: 'project-graph-pane',
-    version: '0.2.0',
+    version: '0.3.0',
   },
   {
     capabilities: {
@@ -717,6 +719,52 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
           required: ['prg_path'],
         },
         _meta: { ui: { visibility: ['app'] } },
+      },
+      {
+        name: 'export_markdown',
+        title: 'Export Project Graph as Markdown Outline',
+        description:
+          'Export a .prg graph (including node hierarchy, status markers, and Markdown/LaTeX notes) into a clean indented Markdown outline.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: {
+              type: 'string',
+              description: 'Path to the .prg file. Optional if a file was already opened.',
+            },
+          },
+        },
+        _meta: { ui: { visibility: ['model', 'app'] } },
+      },
+      {
+        name: 'import_markdown',
+        title: 'Import Markdown Outline into Project Graph',
+        description:
+          'Parse a Markdown outline (headings `#`/`##` and indented bullet/task lists `- [x]`) and import it as nodes into a .prg file (auto-layouts with .bak backup) and refresh the canvas.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            prg_path: {
+              type: 'string',
+              description: 'Path to the .prg file. Optional if a file was already opened.',
+            },
+            markdown: {
+              type: 'string',
+              description: 'Markdown outline text to import.',
+            },
+            parent: {
+              type: 'string',
+              description: 'Optional parent node UUID, exact text, or unique substring to attach under. Omit to add as root tree(s).',
+            },
+          },
+          required: ['markdown'],
+        },
+        _meta: {
+          ui: {
+            resourceUri: APP_URI,
+            visibility: ['model', 'app'],
+          },
+        },
       },
     ],
   };
@@ -1182,6 +1230,50 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         structuredContent: buildGraphStructuredPayload(
           doc,
           { toast: parts.length > 0 ? `⚔️ 已斩断 ${parts.join('、')}` : undefined },
+          true,
+        ),
+      };
+    }
+
+    if (name === 'export_markdown') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('No .prg file specified or previously opened.');
+      const doc = loadGraphDocument(prgPath);
+      const markdown = exportGraphToMarkdown(doc);
+      return {
+        content: [{ type: 'text', text: markdown }],
+        structuredContent: {
+          kind: 'markdown_export',
+          fileName: doc.fileName,
+          markdown,
+        },
+      };
+    }
+
+    if (name === 'import_markdown') {
+      const prgPath = resolvePrgPath(typeof args.prg_path === 'string' ? args.prg_path : undefined);
+      if (!prgPath) throw new Error('No .prg file specified or previously opened.');
+      const markdown = typeof args.markdown === 'string' ? args.markdown : '';
+      if (!markdown.trim()) throw new Error('markdown is required.');
+      const parent = typeof args.parent === 'string' ? args.parent : undefined;
+
+      rememberPrgPath(prgPath);
+      latestViewEpoch++;
+      const { doc, createdNodes } = importMarkdownIntoPrg(prgPath, markdown, parent);
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Imported ${createdNodes.length} nodes from Markdown into ${doc.fileName} and auto-laid out ${doc.nodeCount} nodes (backup saved to ${doc.fileName}.bak).`,
+          },
+        ],
+        structuredContent: buildGraphStructuredPayload(
+          doc,
+          {
+            viewEpoch: latestViewEpoch,
+            highlightNodeIds: createdNodes.map((n) => n.id),
+            toast: `📥 已从 Markdown 导入 ${createdNodes.length} 个节点并自动重排`,
+          },
           true,
         ),
       };

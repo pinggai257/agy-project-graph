@@ -558,21 +558,45 @@ export function extractDetailsText(details: unknown): string {
   if (typeof details === 'string') return details.trim();
   if (!Array.isArray(details)) return '';
 
-  const lines: string[] = [];
-  const walk = (node: unknown): string => {
+  const walkInline = (node: unknown): string => {
     if (typeof node === 'string') return node;
     if (!node || typeof node !== 'object') return '';
     const obj = node as Record<string, unknown>;
-    if (typeof obj.text === 'string') return obj.text;
+    if (typeof obj.text === 'string') {
+      let t = obj.text;
+      if (obj.code && t) t = `\`${t}\``;
+      if (obj.bold && t) t = `**${t}**`;
+      if (obj.italic && t) t = `*${t}*`;
+      if (obj.strikethrough && t) t = `~~${t}~~`;
+      return t;
+    }
     if (Array.isArray(obj.children)) {
-      return obj.children.map(walk).join('');
+      return obj.children.map(walkInline).join('');
     }
     return '';
   };
 
+  const lines: string[] = [];
   for (const block of details) {
-    const line = walk(block);
-    if (line.length > 0) lines.push(line);
+    if (typeof block === 'string') {
+      lines.push(block);
+      continue;
+    }
+    if (!block || typeof block !== 'object') continue;
+    const obj = block as Record<string, unknown>;
+    const bType = typeof obj.type === 'string' ? obj.type.toLowerCase() : 'p';
+    const text = walkInline(obj);
+    if (bType === 'h1' && text) lines.push(`# ${text}`);
+    else if (bType === 'h2' && text) lines.push(`## ${text}`);
+    else if (bType === 'h3' && text) lines.push(`### ${text}`);
+    else if (bType === 'blockquote' && text) lines.push(`> ${text}`);
+    else if ((bType === 'code_block' || bType === 'code') && text) {
+      lines.push('```', text, '```');
+    } else if ((bType === 'li' || bType === 'list_item') && text) {
+      lines.push(`- ${text}`);
+    } else {
+      lines.push(text);
+    }
   }
   return lines.join('\n').trim();
 }
@@ -1670,6 +1694,242 @@ export function bladeCutInPrg(
     deletedNodes: removedTextNodes,
     deletedEdges: removedExplicitEdges,
   };
+}
+
+export function exportGraphToMarkdown(doc: GraphDocument): string {
+  const byId = new Map(doc.nodes.map((n) => [n.id, n]));
+  const roots = doc.nodes.filter((n) => !n.parentId);
+  const visited = new Set<string>();
+  const lines: string[] = [];
+
+  const statusEmoji: Record<NodeStatus, string> = {
+    root: '',
+    urgent: '🔴 ',
+    active: '🟠 ',
+    done: '✅ ',
+    frozen: '❄️ ',
+    default: '',
+    custom: '',
+  };
+
+  const walk = (node: GraphNode, depth: number): void => {
+    if (visited.has(node.id)) return;
+    visited.add(node.id);
+
+    const prefix = statusEmoji[node.status] ?? '';
+    const cleanTitle = node.text.replace(/\r?\n/g, ' ');
+    if (depth === 0) {
+      if (lines.length > 0) lines.push('');
+      lines.push(`# ${prefix}${cleanTitle}`);
+    } else {
+      const indent = '  '.repeat(depth - 1);
+      const check = node.status === 'done' ? '[x] ' : '';
+      lines.push(`${indent}- ${check}${prefix}${cleanTitle}`);
+    }
+
+    if (node.detailsText) {
+      const noteIndent = depth === 0 ? '> ' : `${'  '.repeat(depth)}> `;
+      for (const noteLine of node.detailsText.split(/\r?\n/)) {
+        lines.push(`${noteIndent}${noteLine}`);
+      }
+    }
+
+    for (const cid of node.childrenIds) {
+      const child = byId.get(cid);
+      if (child) walk(child, depth + 1);
+    }
+  };
+
+  for (const r of roots) walk(r, 0);
+  for (const n of doc.nodes) {
+    if (!visited.has(n.id)) walk(n, 0);
+  }
+  return lines.join('\n').trim() + '\n';
+}
+
+interface ParsedMdNode {
+  text: string;
+  status: StatusPreset;
+  detailsLines: string[];
+  children: ParsedMdNode[];
+  level: number;
+}
+
+function parseMarkdownOutline(markdown: string): ParsedMdNode[] {
+  const roots: ParsedMdNode[] = [];
+  const stack: ParsedMdNode[] = [];
+  let lastNode: ParsedMdNode | null = null;
+  let inFence = false;
+
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inFence = !inFence;
+      if (lastNode) lastNode.detailsLines.push(rawLine);
+      continue;
+    }
+    if (inFence) {
+      if (lastNode) lastNode.detailsLines.push(rawLine);
+      continue;
+    }
+    if (!trimmed) continue;
+
+    // Blockquote lines attach as notes to the preceding node
+    if (trimmed.startsWith('>') && lastNode) {
+      lastNode.detailsLines.push(trimmed.replace(/^>\s?/, ''));
+      continue;
+    }
+
+    let level = -1;
+    let text = '';
+    let status: StatusPreset = 'default';
+
+    const headingMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    const bulletMatch = rawLine.match(/^(\s*)(?:[-*+]|\d+\.)\s+(.+)$/);
+
+    if (headingMatch) {
+      level = headingMatch[1].length - 1; // # -> 0, ## -> 1, ...
+      text = headingMatch[2].trim();
+      if (level === 0) status = 'root';
+    } else if (bulletMatch) {
+      const indentSpaces = bulletMatch[1].replace(/\t/g, '  ').length;
+      let baseHeadingLevel: number | undefined;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].level < 100) {
+          baseHeadingLevel = stack[i].level;
+          break;
+        }
+      }
+      const headingOffset = baseHeadingLevel !== undefined ? baseHeadingLevel + 1 : 0;
+      level = 100 + Math.floor(indentSpaces / 2) + headingOffset;
+      text = bulletMatch[2].trim();
+    } else if (lastNode) {
+      lastNode.detailsLines.push(trimmed);
+      continue;
+    } else {
+      level = 0;
+      text = trimmed;
+    }
+
+    // Parse optional task checkbox / semantic status markers
+    const doneBox = text.match(/^\[[xX]\]\s+(.+)$/);
+    const todoBox = text.match(/^\[\s\]\s+(.+)$/);
+    if (doneBox) {
+      status = 'done';
+      text = doneBox[1].trim();
+    } else if (todoBox) {
+      status = 'active';
+      text = todoBox[1].trim();
+    }
+
+    if (text.startsWith('🔴 ')) {
+      status = 'urgent';
+      text = text.slice(2).trim();
+    } else if (text.startsWith('🟠 ')) {
+      status = 'active';
+      text = text.slice(2).trim();
+    } else if (text.startsWith('✅ ')) {
+      status = 'done';
+      text = text.slice(2).trim();
+    } else if (text.startsWith('❄️ ')) {
+      status = 'frozen';
+      text = text.slice(2).trim();
+    }
+
+    const node: ParsedMdNode = { text, status, detailsLines: [], children: [], level };
+    while (stack.length > 0 && stack[stack.length - 1].level >= level) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      roots.push(node);
+    } else {
+      stack[stack.length - 1].children.push(node);
+    }
+    stack.push(node);
+    lastNode = node;
+  }
+
+  return roots;
+}
+
+export function importMarkdownIntoPrg(
+  filePath: string,
+  markdown: string,
+  parentTextOrId?: string,
+): { doc: GraphDocument; createdNodes: GraphNode[] } {
+  const forest = parseMarkdownOutline(markdown);
+  if (forest.length === 0) {
+    throw new Error('Markdown content did not contain any valid headings or list items.');
+  }
+
+  const resolved = path.resolve(filePath);
+  const archive = readPrgArchive(resolved);
+  const stage = Array.isArray(archive.entries['stage.msgpack'])
+    ? (archive.entries['stage.msgpack'] as Record<string, unknown>[])
+    : [];
+
+  const rootParentIdx =
+    parentTextOrId && parentTextOrId.trim()
+      ? findTargetNodeIndex(stage, parentTextOrId.trim())
+      : null;
+
+  const createdUuids: string[] = [];
+
+  const emitNode = (n: ParsedMdNode, parentIdx: number | null): void => {
+    const idx = stage.length;
+    const uid = crypto.randomUUID();
+    const [r, g, b, a] = COLOR_PRESETS[n.status] ?? COLOR_PRESETS.default;
+    const est = estimateNodeSize(n.text);
+    const detailsText = n.detailsLines.join('\n').trim();
+
+    stage.push({
+      _: 'TextNode',
+      details: detailsText ? textToSlateDetails(detailsText) : [],
+      uuid: uid,
+      text: n.text,
+      collisionBox: {
+        _: 'CollisionBox',
+        shapes: [
+          {
+            _: 'Rectangle',
+            location: { _: 'Vector', x: 0, y: 0 },
+            size: { _: 'Vector', x: est.width, y: est.height },
+          },
+        ],
+      },
+      color: { _: 'Color', r, g, b, a },
+      fontScaleLevel: 0,
+      sizeAdjust: 'auto',
+    });
+
+    if (parentIdx !== null) {
+      stage.push({
+        _: 'LineEdge',
+        associationList: [{ $: `/${parentIdx}` }, { $: `/${idx}` }],
+        color: { _: 'Color', r: 0, g: 0, b: 0, a: 0 },
+        targetRectangleRate: { _: 'Vector', x: 0.01, y: 0.5 },
+        sourceRectangleRate: { _: 'Vector', x: 0.99, y: 0.5 },
+        uuid: crypto.randomUUID(),
+        text: '',
+        lineType: 'solid',
+      });
+    }
+
+    createdUuids.push(uid);
+    for (const c of n.children) {
+      emitNode(c, idx);
+    }
+  };
+
+  for (const r of forest) {
+    emitNode(r, rootParentIdx);
+  }
+
+  layoutStageInPlace(stage);
+  writePrgArchive(resolved, stage, archive, true);
+  const doc = loadGraphDocument(resolved);
+  const idSet = new Set(createdUuids);
+  return { doc, createdNodes: doc.nodes.filter((n) => idSet.has(n.id)) };
 }
 
 export function summarizeGraphForModel(doc: GraphDocument, maxNodes = 80): string {

@@ -1187,22 +1187,143 @@ body {
 }
 
 .pg-note-view {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
   background: var(--bg-primary);
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-sm);
-  padding: 7px 9px;
-  white-space: pre-wrap;
+  padding: 8px 10px;
   word-break: break-word;
-  max-height: 110px;
+  max-height: 200px;
   overflow-y: auto;
 }
 
 .pg-note-view.empty {
   color: var(--text-tertiary);
   font-style: italic;
+}
+
+.pg-note-view h1,
+.pg-note-view h2,
+.pg-note-view h3 {
+  margin: 6px 0 4px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.pg-note-view h1 { font-size: 14.5px; }
+.pg-note-view h2 { font-size: 13.5px; }
+.pg-note-view h3 { font-size: 12.8px; }
+.pg-note-view p { margin: 4px 0; }
+.pg-note-view p:first-child { margin-top: 0; }
+.pg-note-view p:last-child { margin-bottom: 0; }
+.pg-note-view ul,
+.pg-note-view ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+.pg-note-view li { margin: 2px 0; }
+.pg-note-view code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  background: var(--bg-tertiary);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.pg-note-view pre {
+  margin: 6px 0;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: var(--bg-tertiary);
+  overflow-x: auto;
+}
+.pg-note-view pre code {
+  background: transparent;
+  padding: 0;
+}
+.pg-note-view blockquote {
+  margin: 5px 0;
+  padding: 2px 0 2px 9px;
+  border-left: 3px solid var(--ring-primary);
+  color: var(--text-secondary);
+}
+.pg-note-view table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 11.5px;
+}
+.pg-note-view th,
+.pg-note-view td {
+  border: 1px solid var(--border-primary);
+  padding: 3px 6px;
+  text-align: left;
+}
+.pg-note-view a {
+  color: #60a5fa;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.pg-md-checkbox {
+  margin-right: 5px;
+  cursor: pointer;
+  accent-color: #10b981;
+}
+.pg-math-block {
+  margin: 6px 0;
+  overflow-x: auto;
+  text-align: center;
+}
+.pg-note-view .katex {
+  font-size: 1.04em;
+}
+
+/* Markdown Import / Export Modal */
+.pg-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 60;
+}
+
+.pg-modal-card {
+  width: min(460px, 100%);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+  box-shadow: var(--panel-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pg-modal-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.pg-md-modal-textarea {
+  width: 100%;
+  resize: vertical;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.pg-md-modal-textarea:focus {
+  border-color: var(--ring-primary);
 }
 
 .pg-note-editor textarea {

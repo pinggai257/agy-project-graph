@@ -1,6 +1,6 @@
 {
   "name": "project-graph-pane",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Antigravity MCP App plugin for visualizing and interactively editing Project Graph (.prg) infinite-canvas files in the side pane and global sidebar.",
   "type": "module",
   "license": "MIT",
@@ -16,7 +16,10 @@
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",
     "@modelcontextprotocol/sdk": "^1.12.0",
+    "@types/katex": "^0.16.8",
     "fflate": "^0.8.2",
+    "katex": "^0.19.2",
+    "marked": "^18.4.4",
     "zod": "^3.24.0"
   },
   "devDependencies": {

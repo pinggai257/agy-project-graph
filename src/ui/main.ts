@@ -4,6 +4,11 @@ import {
   applyHostStyleVariables,
 } from '@modelcontextprotocol/ext-apps';
 import { z } from 'zod';
+import {
+  parseCardInlineRuns,
+  renderMarkdownWithMath,
+  toggleMarkdownTaskCheckbox,
+} from './markdown.js';
 
 type StatusPreset = 'urgent' | 'active' | 'done' | 'frozen' | 'root' | 'default';
 type NodeStatus = StatusPreset | 'custom';
@@ -105,6 +110,15 @@ const elStatusBar = document.getElementById('status-bar') as HTMLDivElement;
 const elFilePopover = document.getElementById('file-popover') as HTMLDivElement;
 const elBtnOpenPlayground = document.getElementById('btn-open-playground') as HTMLButtonElement;
 const elBtnResetPlayground = document.getElementById('btn-reset-playground') as HTMLButtonElement;
+const elBtnMdExport = document.getElementById('btn-md-export') as HTMLButtonElement;
+const elBtnMdImport = document.getElementById('btn-md-import') as HTMLButtonElement;
+const elMdModal = document.getElementById('md-modal') as HTMLDivElement;
+const elMdModalTitle = document.getElementById('md-modal-title') as HTMLElement;
+const elMdModalHint = document.getElementById('md-modal-hint') as HTMLParagraphElement;
+const elMdModalTextarea = document.getElementById('md-modal-textarea') as HTMLTextAreaElement;
+const elBtnMdModalClose = document.getElementById('btn-md-modal-close') as HTMLButtonElement;
+const elBtnMdModalCancel = document.getElementById('btn-md-modal-cancel') as HTMLButtonElement;
+const elBtnMdModalAction = document.getElementById('btn-md-modal-action') as HTMLButtonElement;
 const elOpenPathForm = document.getElementById('open-path-form') as HTMLFormElement;
 const elOpenPathInput = document.getElementById('open-path-input') as HTMLInputElement;
 const elCreatePrgForm = document.getElementById('create-prg-form') as HTMLFormElement;
@@ -217,6 +231,8 @@ let fxCanvasSized = false;
 let canMessage = false;
 let canUpdateModelContext = false;
 let canCallServerTools = true;
+let canOpenLinks = false;
+let mdModalMode: 'export' | 'import' = 'export';
 
 // Pan, Zoom & Inertia
 const cam = { x: 0, y: 0, scale: 1 };
@@ -590,6 +606,7 @@ function updateCapabilitiesUI(): void {
   canMessage = Boolean(caps?.message);
   canUpdateModelContext = Boolean(caps?.updateModelContext);
   canCallServerTools = caps?.serverTools !== false;
+  canOpenLinks = Boolean(caps?.openLinks);
 
   elBtnAttachCtx.classList.toggle('hidden', !canUpdateModelContext);
   elBtnAdvanceNode.classList.toggle('hidden', !canMessage);
@@ -1145,7 +1162,18 @@ function renderGraph(): void {
       txt.setAttribute('x', '16');
       txt.setAttribute('y', String(startY + i * lineHeight));
       txt.setAttribute('fill', style.textColor);
-      txt.textContent = line;
+      for (const run of parseCardInlineRuns(line)) {
+        const tspan = document.createElementNS(SVG_NS, 'tspan');
+        if (run.bold) tspan.setAttribute('font-weight', '700');
+        if (run.italic) tspan.setAttribute('font-style', 'italic');
+        if (run.strike) tspan.setAttribute('text-decoration', 'line-through');
+        if (run.code) {
+          tspan.setAttribute('font-family', 'ui-monospace, Consolas, monospace');
+          tspan.setAttribute('font-size', '18');
+        }
+        tspan.textContent = run.text;
+        txt.appendChild(tspan);
+      }
       inner.appendChild(txt);
     });
 
@@ -1485,12 +1513,12 @@ function renderNodePanel(): void {
     elStatusPills.appendChild(btn);
   }
 
-  // Notes
+  // Notes (rendered as full GFM Markdown + offline KaTeX math!)
   if (node.detailsText) {
-    elPanelNoteView.textContent = node.detailsText;
+    elPanelNoteView.innerHTML = renderMarkdownWithMath(node.detailsText);
     elPanelNoteView.classList.remove('empty');
   } else {
-    elPanelNoteView.textContent = '暂无备注（点击右上角「编辑」补充）';
+    elPanelNoteView.textContent = '暂无备注（点右上角「编辑」，支持 Markdown 与 $公式$）';
     elPanelNoteView.classList.add('empty');
   }
   elNoteTextarea.value = node.detailsText;
@@ -2358,6 +2386,136 @@ elBtnResetPlayground.addEventListener('click', () => {
   })();
 });
 
+// Markdown Export / Import Modal
+function closeMdModal(): void {
+  elMdModal.classList.add('hidden');
+}
+
+elBtnMdModalClose.addEventListener('click', closeMdModal);
+elBtnMdModalCancel.addEventListener('click', closeMdModal);
+
+elBtnMdExport.addEventListener('click', () => {
+  elFilePopover.classList.add('hidden');
+  if (!currentGraph) return;
+  void (async () => {
+    isBusy = true;
+    try {
+      const { data, errorText } = await callTool<{ markdown?: string }>('export_markdown', {
+        prg_path: currentGraph.filePath,
+      });
+      if (errorText || !data?.markdown) {
+        showToast(errorText || '导出失败', 2800);
+        return;
+      }
+      mdModalMode = 'export';
+      elMdModalTitle.textContent = `📋 导出 Markdown — ${currentGraph.fileName}`;
+      elMdModalHint.textContent = '完整保留节点层级、状态标记与 Markdown/LaTeX 备注，可一键复制。';
+      elMdModalTextarea.value = data.markdown;
+      elMdModalTextarea.readOnly = true;
+      elBtnMdModalAction.textContent = '📋 复制全部';
+      elMdModal.classList.remove('hidden');
+    } finally {
+      isBusy = false;
+    }
+  })();
+});
+
+elBtnMdImport.addEventListener('click', () => {
+  elFilePopover.classList.add('hidden');
+  if (!currentGraph) return;
+  mdModalMode = 'import';
+  const parentNode = selectedNodeId
+    ? currentGraph.nodes.find((n) => n.id === selectedNodeId)
+    : null;
+  elMdModalTitle.textContent = '📥 从 Markdown 大纲导入节点';
+  elMdModalHint.textContent = parentNode
+    ? `将作为子节点挂在当前选中节点「${parentNode.text}」下方（支持 # 标题、缩进列表、- [x] 待办、> 备注）。`
+    : '未选中节点，将作为新树导入当前图谱（选中某个节点再点导入可挂在其下方）。';
+  elMdModalTextarea.value = '';
+  elMdModalTextarea.readOnly = false;
+  elBtnMdModalAction.textContent = '📥 开始导入';
+  elMdModal.classList.remove('hidden');
+  elMdModalTextarea.focus();
+});
+
+elBtnMdModalAction.addEventListener('click', () => {
+  if (mdModalMode === 'export') {
+    void navigator.clipboard?.writeText(elMdModalTextarea.value).then(
+      () => showToast('已复制 Markdown 大纲到剪贴板', 2000),
+      () => {
+        elMdModalTextarea.select();
+        document.execCommand('copy');
+        showToast('已复制 Markdown 大纲', 2000);
+      },
+    );
+    return;
+  }
+  if (!currentGraph || isBusy) return;
+  const md = elMdModalTextarea.value.trim();
+  if (!md) {
+    shakeElement(elMdModalTextarea);
+    return;
+  }
+  void (async () => {
+    isBusy = true;
+    try {
+      const { data, errorText } = await callTool('import_markdown', {
+        prg_path: currentGraph.filePath,
+        markdown: md,
+        ...(selectedNodeId ? { parent: selectedNodeId } : {}),
+      });
+      if (errorText) {
+        showToast(errorText, 3200);
+        return;
+      }
+      closeMdModal();
+      if (data) applyPayload(data, true);
+    } finally {
+      isBusy = false;
+    }
+  })();
+});
+
+// Interactive checkboxes & safe external links inside rendered Markdown notes
+elPanelNoteView.addEventListener('click', (ev) => {
+  const target = ev.target as HTMLElement | null;
+  if (!target) return;
+
+  const link = target.closest('a[data-ext-href]') as HTMLAnchorElement | null;
+  if (link) {
+    ev.preventDefault();
+    const url = link.getAttribute('data-ext-href');
+    if (url && canOpenLinks) {
+      void app.openLink({ url });
+    } else if (url) {
+      showToast(`外链：${url}`, 2800);
+    }
+    return;
+  }
+
+  if (target.classList.contains('pg-md-checkbox') && currentGraph && selectedNodeId && !isBusy) {
+    const idx = Number(target.getAttribute('data-task-idx'));
+    const node = currentGraph.nodes.find((n) => n.id === selectedNodeId);
+    if (!node || !Number.isFinite(idx)) return;
+    const nextMd = toggleMarkdownTaskCheckbox(node.detailsText, idx);
+    if (nextMd === node.detailsText) return;
+    void (async () => {
+      isBusy = true;
+      try {
+        const { data, errorText } = await callTool('app_update_node', {
+          prg_path: currentGraph.filePath,
+          node_id: node.id,
+          details_text: nextMd,
+        });
+        if (errorText) showToast(errorText, 2800);
+        else if (data) applyPayload(data, false);
+      } finally {
+        isBusy = false;
+      }
+    })();
+  }
+});
+
 elOpenPathForm.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const p = elOpenPathInput.value.trim();
@@ -2481,7 +2639,7 @@ elStageWrap.addEventListener('pointerdown', (ev) => {
   if (
     target &&
     target.closest(
-      '.pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-bottom-stack, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename, .pg-multi-bar',
+      '.pg-node-panel, .pg-zoom-controls, .pg-file-popover, .pg-bottom-stack, .pg-attached-banner, .pg-radial-wheel, .pg-inline-rename, .pg-multi-bar, .pg-modal-backdrop, .pg-sleep-overlay',
     )
   ) {
     return;
@@ -2788,7 +2946,7 @@ window.addEventListener('resize', () => {
 // =============================================================================
 // MCP App SDK Initialization (handlers registered BEFORE connect!)
 // =============================================================================
-const app = new App({ name: 'Project Graph', version: '0.2.0' }, {});
+const app = new App({ name: 'Project Graph', version: '0.3.0' }, {});
 
 app.ontoolinput = ({ arguments: args }) => {
   const prgPath = args && typeof args.prg_path === 'string' ? args.prg_path : undefined;

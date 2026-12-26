@@ -80,12 +80,20 @@
 
       <!-- File Switcher & New Graph Popover -->
       <div id="file-popover" class="pg-file-popover hidden">
-        <div class="pg-open-path-form" style="margin-bottom: 10px;">
+        <div class="pg-open-path-form" style="margin-bottom: 8px;">
           <button id="btn-open-playground" type="button" class="pg-btn pg-btn-secondary pg-btn-sm" style="flex:1;">
             🎮 打开新手练习场
           </button>
           <button id="btn-reset-playground" type="button" class="pg-btn pg-btn-ghost pg-btn-sm" title="将新手练习场还原为初始状态">
             🔄 重置
+          </button>
+        </div>
+        <div class="pg-open-path-form" style="margin-bottom: 10px;">
+          <button id="btn-md-export" type="button" class="pg-btn pg-btn-ghost pg-btn-sm" style="flex:1;">
+            📋 导出 Markdown
+          </button>
+          <button id="btn-md-import" type="button" class="pg-btn pg-btn-ghost pg-btn-sm" style="flex:1;">
+            📥 导入 Markdown
           </button>
         </div>
         <div class="pg-popover-section-title">打开已有 .prg 文件</div>
@@ -182,6 +190,22 @@
         <!-- Right-Click Radial Status Wheel -->
         <div id="radial-wheel" class="pg-radial-wheel hidden" role="menu" aria-label="快捷状态色环">
           <div class="pg-radial-center" id="radial-center-label">松手染色</div>
+        </div>
+
+        <!-- Markdown Import / Export Modal -->
+        <div id="md-modal" class="pg-modal-backdrop hidden">
+          <div class="pg-modal-card">
+            <div class="pg-node-panel-header">
+              <strong id="md-modal-title" style="font-size: 14px;">Markdown 大纲</strong>
+              <button id="btn-md-modal-close" type="button" class="pg-icon-btn pg-icon-btn-sm">✕</button>
+            </div>
+            <p id="md-modal-hint" class="pg-modal-hint"></p>
+            <textarea id="md-modal-textarea" class="pg-md-modal-textarea" rows="12" placeholder="# 标题&#10;- 子节点 1&#10;  - [x] 已完成子项&#10;  > 支持 **Markdown** 与公式 $E=mc^2$"></textarea>
+            <div class="pg-editor-actions">
+              <button id="btn-md-modal-cancel" type="button" class="pg-btn pg-btn-ghost pg-btn-sm">关闭</button>
+              <button id="btn-md-modal-action" type="button" class="pg-btn pg-btn-primary pg-btn-sm">确认</button>
+            </div>
+          </div>
         </div>
 
         <!-- Inline Double-Click Rename Box -->
@@ -291,7 +315,7 @@
             </div>
             <div id="panel-note-view" class="pg-note-view"></div>
             <div id="panel-note-editor" class="pg-note-editor hidden">
-              <textarea id="note-textarea" rows="3" placeholder="输入节点备注..."></textarea>
+              <textarea id="note-textarea" rows="5" placeholder="支持 Markdown（**加粗** / 列表 / - [x] 待办 / 代码块）与公式 $...$ / $$...$$"></textarea>
               <div class="pg-editor-actions">
                 <button id="btn-cancel-note" class="pg-btn pg-btn-ghost pg-btn-sm">取消</button>
                 <button id="btn-save-note" class="pg-btn pg-btn-primary pg-btn-sm">保存备注</button>
